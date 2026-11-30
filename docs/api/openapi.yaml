@@ -338,7 +338,7 @@ paths:
           '*/*': { schema: { type: string, format: binary } }
       responses:
         '200': { description: Verificada, content: { application/json: { schema: { type: object, properties: { evidenciaId: { type: string }, estado: { type: string }, sha256: { type: string } } } } } }
-        '400': { description: '`hash_no_coincide`' }
+        '400': { description: '`contenido_vacio` (la petición llegó sin archivo) o `hash_no_coincide`' }
         '409': { description: '`evidencia_ya_recibida`' }
   /v1/cad/{cadId}/eventos:
     parameters: [{ $ref: '#/components/parameters/CadId' }]
@@ -347,8 +347,19 @@ paths:
       summary: Recibe eventos del CAD (webhook)
       operationId: recibirEventoCad
       description: |
-        Eventos definidos en `asyncapi.yaml`. Idempotente por `eventoId`; los eventos
-        con `secuencia` menor o igual a la última aceptada se descartan sin error.
+        Eventos definidos en `asyncapi.yaml`. Orden de evaluación:
+        1. `eventoId` ya aplicado: `{ aceptado: true, duplicado: true }`.
+        2. `secuencia` menor o igual a la última aceptada: `{ aceptado: true, descartado: 'secuencia_antigua' }`.
+        3. Folio finalizado (cancelado, cerrado o improcedente): `{ aceptado: true, descartado: 'reporte_finalizado' }`.
+           La excepción es `incidente.reclasificado`, que corrige la clasificación de un folio cerrado.
+        4. Se aplica. Si la transición no es válida responde 409 `transicion_invalida`;
+           el evento no se marca como procesado, no se aplica a medias y la secuencia no avanza,
+           así que el CAD puede corregir y reintentar con el mismo `eventoId`.
+        `incidente.estado` no acepta `cancelado` ni `transferido` (400 `evento_invalido`):
+        transferir usa `incidente.transferido` y cancelar solo lo hace el ciudadano.
+        Tras `incidente.transferido` el CAD destino recibe `incidente.creado` con el mismo folio,
+        sin folio del CAD ni unidad, y empieza su secuencia en 1. Si no acusa en la ventana,
+        el folio se escala al CQ CIAS.
         El CAD solo puede actuar sobre folios de su jurisdicción.
       security: [{ cadFirma: [] }]
       requestBody:
@@ -361,11 +372,12 @@ paths:
           description: Aceptado (incluye `duplicado` o `descartado` cuando aplica)
           content:
             application/json:
-              schema: { type: object, properties: { aceptado: { type: boolean }, duplicado: { type: boolean }, descartado: { type: string } } }
-        '400': { description: '`evento_invalido`, `json_invalido` o un código CNIE no vigente en `incidente.reclasificado` / `incidente.recibido` (`cnie_formato`, `cnie_inexistente`, `cnie_retirado`); el evento no se aplica.' }
+              schema: { type: object, properties: { aceptado: { type: boolean }, duplicado: { type: boolean }, descartado: { type: string, enum: [secuencia_antigua, reporte_finalizado] } } }
+        '400': { description: '`evento_invalido` (incluye `incidente.estado` con `cancelado` o `transferido`), `json_invalido` o un código CNIE no vigente en `incidente.reclasificado` / `incidente.recibido` (`cnie_formato`, `cnie_inexistente`, `cnie_retirado`); el evento no se aplica.' }
         '401': { description: '`firma_invalida`' }
         '403': { description: '`folio_de_otra_jurisdiccion`' }
         '404': { description: '`folio_no_encontrado`' }
+        '409': { description: '`transicion_invalida` (el evento no queda como procesado y puede reintentarse)' }
   /v1/cad/{cadId}/avl:
     parameters: [{ $ref: '#/components/parameters/CadId' }]
     post:

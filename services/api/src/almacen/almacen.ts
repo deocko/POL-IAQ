@@ -45,6 +45,8 @@ export abstract class Almacen {
    */
   abstract conReporte<T>(folio: string, fn: () => Promise<T>): Promise<T>;
 
+  /** true si el evento ya se aplicó (idempotencia). No lo marca: un evento rechazado se puede reintentar. */
+  abstract eventoProcesado(eventoId: string): Promise<boolean>;
   /** Devuelve false si el evento ya se había procesado (idempotencia). */
   abstract marcarEventoProcesado(eventoId: string, cadId: string, folio: string): Promise<boolean>;
 

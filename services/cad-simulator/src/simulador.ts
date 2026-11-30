@@ -54,17 +54,26 @@ const ETIQUETA: Record<string, string> = {
 
 const marca = (texto: string | undefined, nombre: string) => new RegExp(`\\[prueba:${nombre}(?:=([^\\]]+))?\\]`).exec(texto ?? '');
 
+class SimulacionCancelada extends Error {}
+
 export function crearSimulador(o: OpcionesSimulador): Simulador {
   const log = o.log ?? ((l: string) => console.log(l));
   const espera = (ms: number) => new Promise((r) => setTimeout(r, ms));
   const incidentes = new Map<string, { estado: string; altas: number }>();
   const intentosPorFolio = new Map<string, number>();
+  /** Folios que el ciudadano canceló: su simulación se detiene y no se emiten más eventos. */
+  const cancelados = new Set<string>();
   let cerrado = false;
+  const detener = (e: unknown, cadId: string, folio: string) => {
+    if (e instanceof SimulacionCancelada) log(`[${cadId}] ${folio} cancelado por el ciudadano; se detiene la simulación`);
+    else log(String(e));
+  };
 
   // ── Modo contrato ─────────────────────────────────────────────────────────
   const cadPorFirma = (ts: number, cuerpo: string, firma: string) => Object.entries(o.cads ?? {}).find(([, c]) => verificarFirma(c.secreto, ts, cuerpo, firma))?.[0];
 
   async function enviarContrato(cadId: string, folio: string, secuencia: number, tipo: string, datos: Record<string, unknown>) {
+    if (cancelados.has(folio)) throw new SimulacionCancelada();
     const cuerpo = JSON.stringify({ eventoId: randomUUID(), folio, secuencia, ocurridoEn: new Date().toISOString(), tipo, datos });
     const ts = Math.floor(Date.now() / 1000);
     const resp = await fetch(`${o.polIaqUrl}/v1/cad/${cadId}/eventos`, {
@@ -108,7 +117,10 @@ export function crearSimulador(o: OpcionesSimulador): Simulador {
       if (v && !v.ok) log(`[${cadId}] ${ev.folio}: ${v.mensaje}`);
       log(`[${cadId}] canalización: ${canalizacion.prioridad} -> ${canalizacion.corporaciones.join(', ')}${canalizacion.alertas.length ? ` (${canalizacion.alertas.join('; ')})` : ''}`);
       if (cuestionario.entradas.length) log(cuestionario.transcripcion);
-      void simularContrato(cadId, ev.folio, ev.datos.ubicacion.lat, ev.datos.ubicacion.lng, canalizacion.corporaciones[0], codigoCnie).catch((e) => log(String(e)));
+      cancelados.delete(ev.folio);
+      void simularContrato(cadId, ev.folio, ev.datos.ubicacion.lat, ev.datos.ubicacion.lng, canalizacion.corporaciones[0], codigoCnie).catch((e) => detener(e, cadId, ev.folio));
+    } else if (ev.datos.cancelado) {
+      cancelados.add(ev.folio);
     } else if (ev.datos.cnie !== undefined) {
       log(`[${cadId}] ${ev.folio} clasificación: ${ev.datos.cnie ? etiquetaCnie(ev.datos.cnie) : 'sin código'}`);
     }
@@ -119,6 +131,7 @@ export function crearSimulador(o: OpcionesSimulador): Simulador {
   // ── Modo nativo (detrás del adaptador) ────────────────────────────────────
   async function nativo(ruta: 'eventos' | 'avl', cuerpo: Record<string, unknown>) {
     if (cerrado) return;
+    if (ruta === 'eventos' && cancelados.has(String(cuerpo.folio))) throw new SimulacionCancelada();
     const resp = await fetch(`${o.adaptadorUrl}/cad/${o.cadId}/${ruta}`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', authorization: `Bearer ${o.tokenHaciaAdaptador}` },
@@ -190,7 +203,8 @@ export function crearSimulador(o: OpcionesSimulador): Simulador {
       return 200;
     }
     incidentes.set(folio, { estado: 'NUEVO', altas: 1 });
-    void simularNativo(json as unknown as Parameters<typeof simularNativo>[0]).catch((e) => log(String(e)));
+    cancelados.delete(folio);
+    void simularNativo(json as unknown as Parameters<typeof simularNativo>[0]).catch((e) => detener(e, String(o.cadId), folio));
     return 201;
   }
 
@@ -215,6 +229,7 @@ export function crearSimulador(o: OpcionesSimulador): Simulador {
       if (url === '/incidentes') return void res.writeHead(altaNativa(json)).end('{}');
       if (/^\/incidentes\/[^/]+\/actualizaciones$/.test(url)) {
         log(`[${o.cadId} nativo] actualización de ${String(json.folio)}: ${Object.keys((json.cambios as object) ?? {}).join(', ')}`);
+        if ((json.cambios as { cancelado?: boolean } | undefined)?.cancelado) cancelados.add(String(json.folio));
         return void res.writeHead(200).end('{}');
       }
       res.writeHead(404).end();

@@ -95,6 +95,10 @@ export class AlmacenMemoria extends Almacen {
     }
   }
 
+  async eventoProcesado(eventoId: string) {
+    return this.eventosProcesados.has(eventoId);
+  }
+
   async marcarEventoProcesado(eventoId: string) {
     if (this.eventosProcesados.has(eventoId)) return false;
     this.eventosProcesados.add(eventoId);

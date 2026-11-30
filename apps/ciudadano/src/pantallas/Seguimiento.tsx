@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import { Alert, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
+import { Pressable, ScrollView, Text, TextInput, View } from 'react-native';
+import { avisar } from '../aviso';
 import { ESTADOS_FINALES, ETIQUETAS_CIUDADANO, respuestasDe, preguntasHechas, type EstadoIncidente } from '@pol-iaq/shared/movil';
 import { api, seguir, type ReporteVista } from '../api';
 import { MapaSeguimiento } from '../componentes/MapaSeguimiento';
@@ -52,16 +53,28 @@ export function Seguimiento({ token, folio, alSalir, alContinuar }: { token: str
 
   async function enviarMensaje() {
     if (!texto.trim()) return;
-    setR(await api.mensaje(token, folio, texto.trim()));
-    setTexto('');
+    try {
+      setR(await api.mensaje(token, folio, texto.trim()));
+      setTexto('');
+    } catch {
+      avisar('No se envió el mensaje', 'Revisa tu conexión e intenta de nuevo.');
+    }
+  }
+
+  async function cancelar() {
+    try {
+      setR(await api.cancelar(token, folio));
+    } catch {
+      avisar('No se canceló el reporte', 'Es posible que la unidad ya esté en el lugar. Intenta de nuevo o llama al 911.');
+    }
   }
 
   async function foto() {
     try {
       const res = await tomarYSubirFoto(token, folio);
-      if (res === 'sin_permiso') Alert.alert('Permiso de cámara', 'Activa la cámara en los ajustes para adjuntar fotos.');
+      if (res === 'sin_permiso') avisar('Permiso de cámara', 'Activa la cámara en los ajustes para adjuntar fotos.');
     } catch {
-      Alert.alert('No se subió la foto', 'Revisa tu conexión e intenta de nuevo.');
+      avisar('No se subió la foto', 'Revisa tu conexión e intenta de nuevo.');
     }
   }
 
@@ -151,7 +164,7 @@ export function Seguimiento({ token, folio, alSalir, alContinuar }: { token: str
           <Pressable style={e.boton} onPress={enviarMensaje}>
             <Text style={e.botonTexto}>Enviar</Text>
           </Pressable>
-          <Pressable style={e.botonSecundario} onPress={async () => setR(await api.cancelar(token, folio))}>
+          <Pressable style={e.botonSecundario} onPress={cancelar}>
             <Text style={e.botonSecundarioTexto}>Cancelar reporte</Text>
           </Pressable>
         </>

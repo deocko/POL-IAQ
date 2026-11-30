@@ -1,7 +1,7 @@
 import 'reflect-metadata';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import request from 'supertest';
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, createHmac, randomUUID } from 'node:crypto';
 import { io as ioClient } from 'socket.io-client';
 import type { INestApplication } from '@nestjs/common';
 import { AVISO_PRIVACIDAD_VERSION, TERMINOS_VERSION, firmar } from '@pol-iaq/shared';
@@ -274,6 +274,116 @@ describe.each(ALMACENES)('API con almacén en %s', (_nombre, nuevoAlmacen) => {
       expect(bandeja[1].evento.folio).toBe(folio);
     });
   });
+  // Correcciones del PR #16 (Devin) llevadas a esta pila y verificadas en el Mensaje 14.
+  describe('robustez ante eventos del CAD (PR #16)', () => {
+    const creados = (folio: string) => app.get(DespachadorCadService).bandeja.filter((e) => e.evento.folio === folio && e.evento.tipo === 'incidente.creado').map((e) => e.cadId);
+    const nuevoFolio = async (telefono: string) => {
+      const token = await registrar(telefono);
+      const auth = { authorization: `Bearer ${token}` };
+      const folio = (await http.post('/v1/reportes').set(auth).send({ incidenteId: 'agresion', ubicacion: { lat: 20.539, lng: -100.442 } })).body.folio as string;
+      return { auth, folio };
+    };
+
+    it('descarta eventos de un reporte cancelado y no deja aplicar estados reservados', async () => {
+      const { auth, folio } = await nuevoFolio('+524429999991');
+      const reservado = await eventoCad('cad-corregidora', SECRETO_CORR, { folio, secuencia: 1, tipo: 'incidente.estado', datos: { estado: 'cancelado' } });
+      expect(reservado.status).toBe(400);
+      expect((await eventoCad('cad-corregidora', SECRETO_CORR, { folio, secuencia: 1, tipo: 'incidente.estado', datos: { estado: 'transferido' } })).status).toBe(400);
+      expect((await http.post(`/v1/reportes/${folio}/cancelar`).set(auth)).body.estado).toBe('cancelado');
+      const tarde = await eventoCad('cad-corregidora', SECRETO_CORR, { folio, secuencia: 1, tipo: 'unidad.asignada', datos: { unidadId: 'P-1', corporacion: 'policia_municipal', etiqueta: 'Patrulla 1' } });
+      expect(tarde.body).toEqual({ aceptado: true, descartado: 'reporte_finalizado' });
+      expect((await http.get(`/v1/reportes/${folio}`).set(auth)).body.unidad).toBeNull();
+    });
+
+    it('no marca como procesado un evento rechazado ni lo aplica a medias', async () => {
+      const { auth, folio } = await nuevoFolio('+524429999992');
+      await eventoCad('cad-corregidora', SECRETO_CORR, { folio, secuencia: 1, tipo: 'unidad.asignada', datos: { unidadId: 'P-1', corporacion: 'policia_municipal', etiqueta: 'Patrulla 1' } });
+      await eventoCad('cad-corregidora', SECRETO_CORR, { folio, secuencia: 2, tipo: 'incidente.estado', datos: { estado: 'en_camino' } });
+      // Un cambio a «validado» con la unidad en camino es una transición inválida.
+      const rechazado = { eventoId: randomUUID(), folio, secuencia: 3, tipo: 'incidente.estado', datos: { estado: 'validado' } };
+      expect((await eventoCad('cad-corregidora', SECRETO_CORR, rechazado)).status).toBe(409);
+      // Al reintentar no se toma como duplicado: se vuelve a evaluar.
+      expect((await eventoCad('cad-corregidora', SECRETO_CORR, rechazado)).status).toBe(409);
+      const reasignar = await eventoCad('cad-corregidora', SECRETO_CORR, { folio, secuencia: 3, tipo: 'unidad.asignada', datos: { unidadId: 'P-2', corporacion: 'policia_municipal', etiqueta: 'Patrulla 2' } });
+      expect(reasignar.status).toBe(409);
+      expect((await http.get(`/v1/reportes/${folio}`).set(auth)).body.unidad.etiqueta).toBe('Patrulla 1');
+      // La secuencia no avanzó con los rechazos.
+      const mensaje = { eventoId: randomUUID(), folio, secuencia: 3, tipo: 'mensaje.operador', datos: { texto: 'hola', autor: 'Op' } };
+      expect((await eventoCad('cad-corregidora', SECRETO_CORR, { ...mensaje, secuencia: 2 })).body.descartado).toBe('secuencia_antigua');
+      expect((await eventoCad('cad-corregidora', SECRETO_CORR, mensaje)).body).toEqual({ aceptado: true });
+      expect((await eventoCad('cad-corregidora', SECRETO_CORR, mensaje)).body).toEqual({ aceptado: true, duplicado: true });
+    });
+
+    it('descarta eventos de un folio cerrado o improcedente, pero deja corregir su clasificación', async () => {
+      const { folio } = await nuevoFolio('+524429999995');
+      await eventoCad('cad-corregidora', SECRETO_CORR, { folio, secuencia: 1, tipo: 'incidente.recibido', datos: { folioCad: 'CORR-20' } });
+      await eventoCad('cad-corregidora', SECRETO_CORR, { folio, secuencia: 2, tipo: 'incidente.estado', datos: { estado: 'improcedente', nota: 'Prueba' } });
+      const tarde = await eventoCad('cad-corregidora', SECRETO_CORR, { folio, secuencia: 3, tipo: 'mensaje.operador', datos: { texto: 'tarde', autor: 'Op' } });
+      expect(tarde.body).toEqual({ aceptado: true, descartado: 'reporte_finalizado' });
+      const recl = await eventoCad('cad-corregidora', SECRETO_CORR, { folio, secuencia: 4, tipo: 'incidente.reclasificado', datos: { codigoCnie: '30904', motivo: 'Corrección', operador: 'Op' } });
+      expect(recl.body).toEqual({ aceptado: true });
+    });
+
+    it('al transferir envía el incidente al CAD destino sin folio del CAD ni unidad', async () => {
+      const { auth, folio } = await nuevoFolio('+524429999993');
+      expect((await eventoCad('cad-corregidora', SECRETO_CORR, { folio, secuencia: 1, tipo: 'incidente.recibido', datos: { folioCad: 'CORR-9' } })).status).toBe(202);
+      await eventoCad('cad-corregidora', SECRETO_CORR, { folio, secuencia: 2, tipo: 'unidad.asignada', datos: { unidadId: 'P-9', corporacion: 'policia_municipal', etiqueta: 'Patrulla 9' } });
+      expect((await eventoCad('cad-corregidora', SECRETO_CORR, { folio, secuencia: 3, tipo: 'incidente.transferido', datos: { cadDestinoId: 'cad-queretaro', motivo: 'Jurisdicción' } })).status).toBe(202);
+      expect(creados(folio)).toEqual(['cad-corregidora', 'cad-queretaro']);
+      const transferido = await http.get(`/v1/reportes/${folio}`).set(auth);
+      expect(transferido.body).toMatchObject({ folio, estado: 'transferido', unidad: null });
+      expect((await eventoCad('cad-queretaro', 'secreto-qro', { folio, secuencia: 1, tipo: 'incidente.recibido', datos: { folioCad: 'QRO-5' } })).status).toBe(202);
+      expect((await http.get(`/v1/reportes/${folio}`).set(auth)).body.estado).toBe('validado');
+      await new Promise((r) => setTimeout(r, 450));
+      expect(creados(folio)).toEqual(['cad-corregidora', 'cad-queretaro']);
+    });
+
+    it('escala al CQ CIAS si el CAD destino de una transferencia no acusa recibo', async () => {
+      const { folio } = await nuevoFolio('+524428888887');
+      expect((await eventoCad('cad-corregidora', SECRETO_CORR, { folio, secuencia: 1, tipo: 'incidente.recibido', datos: { folioCad: 'CORR-10' } })).status).toBe(202);
+      expect((await eventoCad('cad-corregidora', SECRETO_CORR, { folio, secuencia: 2, tipo: 'incidente.transferido', datos: { cadDestinoId: 'cad-queretaro', motivo: 'Jurisdicción' } })).status).toBe(202);
+      await new Promise((r) => setTimeout(r, 600));
+      expect(creados(folio)).toEqual(['cad-corregidora', 'cad-queretaro', 'c5-queretaro']);
+    });
+
+    it('una transferencia de regreso le da al CAD que la recibe su ventana completa', async () => {
+      const { folio } = await nuevoFolio('+524428888886');
+      expect((await eventoCad('cad-corregidora', SECRETO_CORR, { folio, secuencia: 1, tipo: 'incidente.recibido', datos: { folioCad: 'CORR-11' } })).status).toBe(202);
+      expect((await eventoCad('cad-corregidora', SECRETO_CORR, { folio, secuencia: 2, tipo: 'incidente.transferido', datos: { cadDestinoId: 'cad-queretaro', motivo: 'Ida' } })).status).toBe(202);
+      await new Promise((r) => setTimeout(r, 200));
+      expect((await eventoCad('cad-queretaro', 'secreto-qro', { folio, secuencia: 1, tipo: 'incidente.transferido', datos: { cadDestinoId: 'cad-corregidora', motivo: 'Regreso' } })).status).toBe(202);
+      // Ya venció el plazo de la ida (0.3 s), pero no el del regreso.
+      await new Promise((r) => setTimeout(r, 200));
+      expect(creados(folio)).toEqual(['cad-corregidora', 'cad-queretaro', 'cad-corregidora']);
+      await new Promise((r) => setTimeout(r, 300));
+      expect(creados(folio)).toEqual(['cad-corregidora', 'cad-queretaro', 'cad-corregidora', 'c5-queretaro']);
+    });
+
+    it('responde 400 si el archivo de evidencia llega vacío', async () => {
+      const { auth, folio } = await nuevoFolio('+524429999994');
+      const sol = await http.post(`/v1/reportes/${folio}/evidencias`).set(auth).send({ tipo: 'foto', mimeType: 'image/jpeg', bytes: 3, sha256: 'a'.repeat(64), capturadoEn: new Date().toISOString() });
+      const sub = await http.put(new URL(sol.body.subirA).pathname).set(auth);
+      expect(sub.status).toBe(400);
+      expect(sub.body.codigo).toBe('contenido_vacio');
+    });
+
+    it('el enlace firmado de evidencia acepta uno válido y rechaza uno alterado, de otro CAD o vencido', () => {
+      const d = app.get(DespachadorCadService);
+      const firma = (id: string, cadId: string, exp: number) => createHmac('sha256', config.secretoTokens).update(`${id}.${cadId}.${exp}`).digest('hex');
+      const exp = Math.floor(Date.now() / 1000) + 60;
+      const valida = firma('ev-1', 'cad-queretaro', exp);
+      expect(d.firmaEnlaceValida('ev-1', 'cad-queretaro', exp, valida)).toBe(true);
+      expect(d.firmaEnlaceValida('ev-1', 'cad-queretaro', exp, (valida[0] === 'a' ? 'b' : 'a') + valida.slice(1))).toBe(false);
+      expect(d.firmaEnlaceValida('ev-1', 'cad-queretaro', exp, valida.slice(1))).toBe(false);
+      expect(d.firmaEnlaceValida('ev-1', 'cad-corregidora', exp, valida)).toBe(false);
+      expect(d.firmaEnlaceValida('ev-2', 'cad-queretaro', exp, valida)).toBe(false);
+      expect(d.firmaEnlaceValida('ev-1', 'cad-queretaro', exp + 1, valida)).toBe(false);
+      const vencido = Math.floor(Date.now() / 1000) - 1;
+      expect(d.firmaEnlaceValida('ev-1', 'cad-queretaro', vencido, firma('ev-1', 'cad-queretaro', vencido))).toBe(false);
+      expect(d.firmaEnlaceValida('ev-1', 'cad-queretaro', exp, undefined as unknown as string)).toBe(false);
+    });
+  });
+
   describe('persistencia, concurrencia y avisos por SMS', () => {
     it('no pierde cambios simultáneos sobre el mismo folio', async () => {
       const token = await registrar('+524429990001');

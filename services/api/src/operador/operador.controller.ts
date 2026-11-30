@@ -309,7 +309,6 @@ export class OperadorController {
         if (body.accion === 'recibir' && r.estado !== 'recibido' && r.estado !== 'transferido') throw new ConflictException({ codigo: 'ya_recibido' });
       },
     });
-    if (body.accion === 'transferir') await this.avisarDestino(folio, body.cadDestinoId);
     // Asignación automática: al recibir, se asigna sola la unidad más cercana (el operador puede cambiarla).
     if (body.accion === 'recibir' && this.config.asignacionAutomatica) {
       const r = (await this.almacen.reporte(folio))!;
@@ -322,21 +321,6 @@ export class OperadorController {
       }
     }
     return this.vista((await this.almacen.reporte(folio))!);
-  }
-
-  /**
-   * Una transferencia hecha en la consola la tiene que conocer el CAD destino:
-   * se le manda el alta completa (por webhook o a su bandeja de consola).
-   */
-  private avisarDestino(folio: string, cadDestinoId: string) {
-    return this.almacen.conReporte(folio, async () => {
-      const r = await this.almacen.reporte(folio);
-      const ciudadano = r && (await this.almacen.ciudadano(r.ciudadanoId));
-      if (!r || !ciudadano || r.cadId !== cadDestinoId) return;
-      const e = r.escenarioId ? (await this.almacen.perfil(r.ciudadanoId)).escenarios.find((x) => x.id === r.escenarioId) : undefined;
-      await this.despachador.enviarCreado(r, ciudadano, e && { id: e.id, titulo: e.titulo });
-      await this.almacen.guardarReporte(r);
-    });
   }
 
   private evento(folio: string, cadId: string, op: OperadorSesion, a: Accion): EventoDesdeCad {

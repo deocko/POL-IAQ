@@ -209,8 +209,8 @@ export function Asistente911({
       st.folio = r.folio;
       decir(`Su folio es ${r.folio}. Ya se solicitó una unidad. Le haré unas preguntas rápidas; puede terminar cuando quiera.`);
       siguiente();
-    } catch {
-      avisarFallo();
+    } catch (err) {
+      avisarFallo(err);
       cambiarFase('elegir');
     }
   }

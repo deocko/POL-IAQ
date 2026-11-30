@@ -322,6 +322,8 @@ export class ReportesService implements OnModuleInit {
 
   /** Recibe el archivo, verifica el hash (cadena de custodia) y lo avisa al CAD. */
   async recibirContenido(ciudadano: Ciudadano, folio: string, evidenciaId: string, datos: Buffer): Promise<Evidencia> {
+    // Sin cuerpo, express no entrega un Buffer: antes fallaba con 500 al calcular el hash.
+    if (!Buffer.isBuffer(datos) || datos.length === 0) throw new BadRequestException({ codigo: 'contenido_vacio' });
     // El rechazo se guarda (queda en la bitácora) y el error se lanza fuera de
     // la transacción para que no se deshaga.
     const res = await this.delCiudadanoBloqueado(ciudadano, folio, async (r) => {

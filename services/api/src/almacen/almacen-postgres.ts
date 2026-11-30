@@ -358,6 +358,11 @@ export class AlmacenPostgres extends Almacen {
     });
   }
 
+  async eventoProcesado(eventoId: string) {
+    const { rowCount } = await this.q('SELECT 1 FROM evento_recibido WHERE evento_id = $1', [eventoId]);
+    return (rowCount ?? 0) > 0;
+  }
+
   async marcarEventoProcesado(eventoId: string, cadId: string, folio: string) {
     const { rowCount } = await this.q('INSERT INTO evento_recibido (evento_id, cad_id, folio) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING', [eventoId, cadId, folio]);
     return rowCount === 1;

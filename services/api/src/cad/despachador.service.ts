@@ -1,6 +1,6 @@
 import { Inject, Injectable, Logger, OnApplicationBootstrap, OnModuleDestroy } from '@nestjs/common';
-import { createHmac, randomUUID } from 'node:crypto';
-import { CAD_ESTATAL_ID, firmar, transcripcion, type EventoHaciaCad, reportanteVisible } from '@pol-iaq/shared';
+import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
+import { CAD_ESTATAL_ID, NOMBRE_RESPALDO_ESTATAL, nombreDeCad, firmar, transcripcion, type EventoHaciaCad, reportanteVisible } from '@pol-iaq/shared';
 import { Almacen } from '../almacen/almacen';
 import { BusService } from '../comun/bus.service';
 import type { Ciudadano, Envio, Evidencia, Reporte } from '../almacen/modelos';
@@ -27,7 +27,8 @@ export function cuestionarioParaCad(r: Reporte) {
 @Injectable()
 export class DespachadorCadService implements OnApplicationBootstrap, OnModuleDestroy {
   private readonly log = new Logger('DespachadorCad');
-  private readonly temporizadores = new Set<NodeJS.Timeout>();
+  /** Un vigilante de acuse por folio: un nuevo envío reemplaza al anterior. */
+  private readonly temporizadores = new Map<string, NodeJS.Timeout>();
   private cerrando = false;
   /** Envíos de este proceso (para diagnóstico y pruebas; la fuente de verdad es la bandeja en la base). */
   readonly bandeja: Envio[] = [];
@@ -120,18 +121,22 @@ export class DespachadorCadService implements OnApplicationBootstrap, OnModuleDe
   }
 
   firmaEnlaceValida(evidenciaId: string, cadId: string, exp: number, firma: string) {
-    if (!(exp > Date.now() / 1000)) return false;
-    return createHmac('sha256', this.config.secretoTokens).update(`${evidenciaId}.${cadId}.${exp}`).digest('hex') === firma;
+    if (!(exp > Date.now() / 1000) || typeof firma !== 'string') return false;
+    const esperada = Buffer.from(createHmac('sha256', this.config.secretoTokens).update(`${evidenciaId}.${cadId}.${exp}`).digest('hex'));
+    const recibida = Buffer.from(firma);
+    return esperada.length === recibida.length && timingSafeEqual(esperada, recibida);
   }
 
   private vigilarAcuse(folio: string, cadId: string, ciudadano: Ciudadano, escenario?: { id: string; titulo: string }) {
     this.almacen.aparte(() => {
+      // Un vigilante por folio: un reenvío (p. ej. una transferencia de regreso) reemplaza al anterior.
+      clearTimeout(this.temporizadores.get(folio));
       const t = setTimeout(() => {
-        this.temporizadores.delete(t);
+        if (this.temporizadores.get(folio) === t) this.temporizadores.delete(folio);
         void this.escalarSiNoAcuso(folio, cadId, ciudadano, escenario).catch((err) => this.log.error(`${folio}: no se pudo escalar al CQ CIAS: ${(err as Error).message}`));
       }, this.config.esperaAcuseSeg * 1000);
       t.unref();
-      this.temporizadores.add(t);
+      this.temporizadores.set(folio, t);
     });
   }
 
@@ -139,9 +144,12 @@ export class DespachadorCadService implements OnApplicationBootstrap, OnModuleDe
     if (this.cerrando) return;
     await this.almacen.conReporte(folio, async () => {
       const r = await this.almacen.reporte(folio);
-      if (!r || r.folioCad || r.cadId !== cadId || r.estado !== 'recibido') return;
+      // También vigila al CAD destino de una transferencia hasta que acuse.
+      if (!r || r.folioCad || r.cadId !== cadId || (r.estado !== 'recibido' && r.estado !== 'transferido')) return;
       this.log.warn(`${folio}: ${cadId} no acusó en ${this.config.esperaAcuseSeg}s, se escala al CQ CIAS`);
       await this.almacen.auditar({ actor: 'sistema', accion: 'escalado_c5_sin_acuse', folio, detalle: { cadId } });
+      // Nota visible en el historial (consola y app): el actor estatal se nombra «CQ CIAS», nunca «C5».
+      r.historial.push({ estado: r.estado, en: new Date().toISOString(), nota: `${nombreDeCad(cadId)} no acusó en ${this.config.esperaAcuseSeg} s; se escaló al ${NOMBRE_RESPALDO_ESTATAL}` });
       r.cadId = CAD_ESTATAL_ID;
       await this.enviarCreado(r, ciudadano, escenario);
       await this.almacen.guardarReporte(r);

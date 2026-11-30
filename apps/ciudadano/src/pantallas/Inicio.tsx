@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Alert, Pressable, ScrollView, Text, View } from 'react-native';
+import { ActivityIndicator, Pressable, ScrollView, Text, View } from 'react-native';
 import { referenciaDeLugar, respuestasDe, preguntasHechas, type Escenario, type Perfil } from '@pol-iaq/shared/movil';
 import { api, type IncidenteCatalogoPublico, type ReporteVista } from '../api';
 import { colores, e } from '../estilos';
+import { avisar } from '../aviso';
 import { avisarFallo, ubicacionActual } from '../ubicacion';
 import type { ContinuarReporte } from './Asistente911';
 
@@ -26,7 +27,7 @@ export function Inicio({
   const temporizador = useRef<ReturnType<typeof setTimeout>>(undefined);
 
   useEffect(() => {
-    api.catalogo().then((c) => setCatalogo(c.incidentes)).catch(() => Alert.alert('Sin conexión', 'No pudimos cargar el catálogo. Si es urgente, llama al 911.'));
+    api.catalogo().then((c) => setCatalogo(c.incidentes)).catch(() => avisar('Sin conexión', 'No pudimos cargar el catálogo. Si es urgente, llama al 911.'));
     return () => clearTimeout(temporizador.current);
   }, []);
 
@@ -43,8 +44,8 @@ export function Inicio({
       if (!ubicacion) return;
       const r = await api.crearReporte(token, { incidenteId, asistenciaDirecta, ubicacion });
       despues(r);
-    } catch {
-      avisarFallo();
+    } catch (err) {
+      avisarFallo(err);
     } finally {
       setEnviando(false);
     }
@@ -69,8 +70,8 @@ export function Inicio({
         ubicacion: { lat: lugar.ubicacion.lat, lng: lugar.ubicacion.lng, referencia: referenciaDeLugar(lugar) },
       });
       despues(r);
-    } catch {
-      avisarFallo();
+    } catch (err) {
+      avisarFallo(err);
     } finally {
       setEnviando(false);
     }
