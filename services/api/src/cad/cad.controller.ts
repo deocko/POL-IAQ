@@ -1,36 +1,81 @@
 import { BadRequestException, Controller, ForbiddenException, Get, Headers, HttpCode, Inject, NotFoundException, Param, Post, Query, Req, Res, UnauthorizedException } from '@nestjs/common';
 import type { Response } from 'express';
-import { randomUUID } from 'node:crypto';
-import { ESTADOS_FINALES, EventoDesdeCadSchema, verificarFirma, type EventoDesdeCad } from '@pol-iaq/shared';
-import { AlmacenService } from '../almacen/almacen.service';
+import { z } from 'zod';
+import { EventoDesdeCadSchema, verificarFirma } from '@pol-iaq/shared';
+import { AvlService } from '../despacho/avl.service';
+import { Almacen } from '../almacen/almacen';
 import { CONFIG, type Config } from '../config';
-import { ReportesService } from '../reportes/reportes.service';
 import { DespachadorCadService } from './despachador.service';
+import { EventosCadService } from './eventos-cad.service';
+import { RegistroCadService } from '../municipios/registro-cad.service';
+
+type PeticionCad = { rawBody?: Buffer; ip?: string; headers: Record<string, string | string[] | undefined> };
+
+const AvlLoteSchema = z.object({
+  posiciones: z.array(z.object({ unidadId: z.string().min(1), lat: z.number().min(-90).max(90), lng: z.number().min(-180).max(180), rumbo: z.number().optional(), en: z.iso.datetime().optional() })).max(500),
+});
 
 /**
- * Entrada de eventos desde los CAD (webhook firmado con HMAC).
- * TODO(fase 2): además de la firma, exigir mTLS y lista de IPs por CAD.
+ * Entrada de eventos desde los CAD (webhook firmado con HMAC). Además de la firma, cada CAD puede
+ * tener lista de IPs y huella de su certificado de cliente (mTLS, terminado en el proxy de
+ * entrada); ver docs/interconexion/PRODUCCION-FASE1.md.
  */
 @Controller('v1/cad/:cadId')
 export class CadController {
   constructor(
     @Inject(CONFIG) private readonly config: Config,
-    @Inject(AlmacenService) private readonly almacen: AlmacenService,
-    @Inject(ReportesService) private readonly reportes: ReportesService,
+    @Inject(Almacen) private readonly almacen: Almacen,
     @Inject(DespachadorCadService) private readonly despachador: DespachadorCadService,
+    @Inject(EventosCadService) private readonly eventos: EventosCadService,
+    @Inject(AvlService) private readonly avl: AvlService,
+    @Inject(RegistroCadService) private readonly registro: RegistroCadService,
   ) {}
+
+  private verificar(cadId: string, ts: string, firma: string, cuerpo: string, req: PeticionCad) {
+    const cad = this.config.cads[cadId];
+    if (!cad?.secreto || !firma || !verificarFirma(cad.secreto, Number(ts), cuerpo, firma)) throw new UnauthorizedException({ codigo: 'firma_invalida' });
+    const cabecera = req.headers[this.config.cabeceraCertificado];
+    const acceso = this.registro.acceso(cadId, req.ip, Array.isArray(cabecera) ? cabecera[0] : cabecera);
+    if (!acceso.ok) {
+      void this.almacen.auditar({ actor: `cad:${cadId}`, accion: 'acceso_cad_rechazado', detalle: { codigo: acceso.codigo, ip: req.ip ?? null } });
+      if (acceso.codigo === 'certificado_requerido' || acceso.codigo === 'certificado_invalido') throw new UnauthorizedException({ codigo: acceso.codigo });
+      throw new ForbiddenException({ codigo: acceso.codigo });
+    }
+  }
+
+  /**
+   * Posiciones GPS (AVL) de las unidades del CAD, en lote y firmadas igual que
+   * los eventos. Alimentan la asignación por cercanía y el mapa de la consola.
+   */
+  @Post('avl')
+  @HttpCode(202)
+  avlLote(@Param('cadId') cadId: string, @Headers('x-poliaq-timestamp') ts: string, @Headers('x-poliaq-firma') firma: string, @Req() req: PeticionCad) {
+    const cuerpo = req.rawBody?.toString('utf8') ?? '';
+    this.verificar(cadId, ts, firma, cuerpo, req);
+    let json: unknown;
+    try { json = JSON.parse(cuerpo); } catch { throw new BadRequestException({ codigo: 'json_invalido' }); }
+    const p = AvlLoteSchema.safeParse(json);
+    if (!p.success) throw new BadRequestException({ codigo: 'avl_invalido', errores: p.error.issues });
+    const propias = new Set(this.config.unidades.filter((u) => u.cadId === cadId).map((u) => u.unidadId));
+    let aceptadas = 0;
+    for (const x of p.data.posiciones) {
+      if (!propias.has(x.unidadId)) continue;
+      this.avl.actualizar(x.unidadId, x);
+      aceptadas++;
+    }
+    return { aceptadas };
+  }
 
   @Post('eventos')
   @HttpCode(202)
-  recibir(
+  async recibir(
     @Param('cadId') cadId: string,
     @Headers('x-poliaq-timestamp') ts: string,
     @Headers('x-poliaq-firma') firma: string,
-    @Req() req: { rawBody?: Buffer },
+    @Req() req: PeticionCad,
   ) {
-    const cad = this.config.cads[cadId];
     const cuerpo = req.rawBody?.toString('utf8') ?? '';
-    if (!cad || !firma || !verificarFirma(cad.secreto, Number(ts), cuerpo, firma)) throw new UnauthorizedException({ codigo: 'firma_invalida' });
+    this.verificar(cadId, ts, firma, cuerpo, req);
 
     let json: unknown;
     try { json = JSON.parse(cuerpo); } catch { throw new BadRequestException({ codigo: 'json_invalido' }); }
@@ -38,75 +83,18 @@ export class CadController {
     if (!p.success) throw new BadRequestException({ codigo: 'evento_invalido', errores: p.error.issues });
     const ev = p.data;
 
-    const r = this.almacen.reporte(ev.folio);
-    if (!r) throw new NotFoundException({ codigo: 'folio_no_encontrado' });
-    if (r.cadId !== cadId) throw new ForbiddenException({ codigo: 'folio_de_otra_jurisdiccion' });
-    if (this.almacen.eventoProcesado(ev.eventoId)) return { aceptado: true, duplicado: true };
-    // Las posiciones pueden llegar desordenadas: se descartan las viejas sin error.
-    if (ev.secuencia <= r.secuenciaEntrada) return { aceptado: true, descartado: 'secuencia_antigua' };
-    if (ESTADOS_FINALES.includes(r.estado)) {
-      this.almacen.marcarEventoProcesado(ev.eventoId);
-      return { aceptado: true, descartado: 'reporte_finalizado' };
-    }
-
-    // Si el evento no aplica (p. ej. transición inválida) no se marca como procesado y el CAD puede reintentar.
-    this.aplicar(cadId, ev);
-    this.almacen.marcarEventoProcesado(ev.eventoId);
-    // Tras una transferencia, el CAD destino empieza su propia secuencia.
-    if (ev.tipo !== 'incidente.transferido') r.secuenciaEntrada = ev.secuencia;
-    this.almacen.auditar({ actor: `cad:${cadId}`, accion: ev.tipo, folio: ev.folio });
-    this.reportes.tocar(r);
-    return { aceptado: true };
+    return this.eventos.procesar(cadId, ev);
   }
 
   @Get('evidencias/:id')
-  evidencia(@Param('cadId') cadId: string, @Param('id') id: string, @Query('exp') exp: string, @Query('firma') firma: string, @Res() res: Response) {
+  async evidencia(@Param('cadId') cadId: string, @Param('id') id: string, @Query('exp') exp: string, @Query('firma') firma: string, @Res() res: Response) {
     if (!this.despachador.firmaEnlaceValida(id, cadId, Number(exp), firma)) throw new UnauthorizedException({ codigo: 'enlace_invalido_o_vencido' });
-    const contenido = this.almacen.contenido(id);
-    const evidencia = this.almacen.todosLosReportes().flatMap((r) => r.evidencias).find((e) => e.id === id);
+    const contenido = await this.almacen.contenido(id);
+    const evidencia = (await this.almacen.evidencia(id))?.evidencia;
     if (!contenido || !evidencia) throw new NotFoundException({ codigo: 'evidencia_no_encontrada' });
-    this.almacen.auditar({ actor: `cad:${cadId}`, accion: 'evidencia_descargada', detalle: { evidenciaId: id } });
+    await this.almacen.auditar({ actor: `cad:${cadId}`, accion: 'evidencia_descargada', detalle: { evidenciaId: id } });
     res.setHeader('content-type', evidencia.mimeType);
     res.setHeader('x-sha256', evidencia.sha256Servidor ?? '');
     res.send(contenido);
-  }
-
-  private aplicar(cadId: string, ev: EventoDesdeCad) {
-    const r = this.almacen.reporte(ev.folio)!;
-    const ahora = new Date().toISOString();
-    switch (ev.tipo) {
-      case 'incidente.recibido':
-        this.reportes.cambiarEstado(r, 'validado', 'Recibido por el CAD');
-        r.folioCad = ev.datos.folioCad;
-        break;
-      case 'unidad.asignada':
-        if (r.estado === 'recibido') this.reportes.cambiarEstado(r, 'validado');
-        this.reportes.cambiarEstado(r, 'asignado');
-        r.unidad = { unidadId: ev.datos.unidadId, corporacion: ev.datos.corporacion, etiqueta: ev.datos.etiqueta, etaMinutos: ev.datos.etaMinutos };
-        break;
-      case 'unidad.posicion':
-        if (!r.unidad || r.unidad.unidadId !== ev.datos.unidadId) return;
-        Object.assign(r.unidad, { lat: ev.datos.lat, lng: ev.datos.lng, rumbo: ev.datos.rumbo, etaMinutos: ev.datos.etaMinutos ?? r.unidad.etaMinutos, actualizadoEn: ahora });
-        if (r.estado === 'asignado') this.reportes.cambiarEstado(r, 'en_camino');
-        break;
-      case 'incidente.estado':
-        this.reportes.cambiarEstado(r, ev.datos.estado, ev.datos.nota);
-        break;
-      case 'incidente.transferido': {
-        this.reportes.cambiarEstado(r, 'transferido', ev.datos.motivo);
-        r.cadId = ev.datos.cadDestinoId;
-        r.folioCad = undefined;
-        r.unidad = undefined;
-        r.secuenciaEntrada = 0;
-        this.almacen.auditar({ actor: `cad:${cadId}`, accion: 'transferencia', folio: r.folio, detalle: { destino: ev.datos.cadDestinoId } });
-        // El CAD destino necesita los datos del incidente para atenderlo.
-        const ciudadano = this.almacen.ciudadano(r.ciudadanoId);
-        if (ciudadano) this.despachador.enviarCreado(r, ciudadano);
-        break;
-      }
-      case 'mensaje.operador':
-        r.mensajes.push({ id: randomUUID(), autor: 'operador', nombreAutor: ev.datos.autor, texto: ev.datos.texto, en: ahora });
-        break;
-    }
   }
 }

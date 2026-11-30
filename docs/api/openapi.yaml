@@ -1,9 +1,9 @@
 openapi: 3.1.0
 info:
-  title: API Pol-IAQ
+  title: API POL-IAQ
   version: 0.1.0
   description: |
-    API pública de Pol-IAQ para la App Ciudadano (Android, iOS y Web) y API de
+    API pública de POL-IAQ para la App Ciudadano (Android, iOS y Web) y API de
     integración con los CAD municipales (Querétaro, Corregidora, El Marqués) y el CQ CIAS.
 
     Convenciones:
@@ -23,11 +23,14 @@ tags:
   - name: Reportes
   - name: Evidencia
   - name: Integración CAD
+  - name: Municipios
+  - name: Reportes por municipio
 paths:
   /v1/auth/otp:
     post:
       tags: [Autenticación]
       summary: Solicita un código por SMS
+      description: Código de 6 dígitos con vigencia de 5 minutos y 5 intentos. Máximo 3 códigos por número cada 15 minutos.
       operationId: solicitarOtp
       security: []
       requestBody:
@@ -42,7 +45,8 @@ paths:
       responses:
         '202': { description: Código enviado }
         '400': { $ref: '#/components/responses/DatosInvalidos' }
-        '501': { description: 'Proveedor de SMS no configurado (producción, pendiente)' }
+        '429': { description: 'Demasiados códigos para este número (codigo limite_otp)' }
+        '503': { description: 'El proveedor de SMS no aceptó el envío (codigo sms_no_enviado)' }
   /v1/auth/verificar:
     post:
       tags: [Autenticación]
@@ -96,7 +100,10 @@ paths:
       summary: Catálogo de incidentes en lenguaje ciudadano
       operationId: catalogo
       security: []
-      description: Cada opción se mapea a un código del Catálogo Nacional de Incidentes de Emergencia (CNIE), que no se expone al ciudadano.
+      description: |
+        Cada opción se mapea al Catálogo Nacional de Incidentes de Emergencia (CNIE) V 3.0: tipo, subtipo
+        e incidente cuando es fijo. La app no muestra códigos en el flujo de reporte; solo el seguimiento
+        enseña el subtipo ("Robo (CNIE 304)"). Mapeo completo en `docs/cnie/README.md`.
       responses:
         '200':
           description: OK
@@ -106,7 +113,32 @@ paths:
                 type: object
                 properties:
                   version: { type: string }
+                  cnie: { type: string, example: '3.0', description: Versión del CNIE del mapeo. }
                   incidentes: { type: array, items: { $ref: '#/components/schemas/IncidenteCatalogo' } }
+  /v1/cnie:
+    get:
+      tags: [Catálogo]
+      summary: Catálogo Nacional de Incidentes de Emergencia vigente (CNIE V 3.0, junio 2024)
+      operationId: cnie
+      security: []
+      description: |
+        Datos generados desde el PDF oficial del SESNSP (`docs/cnie/CNIE_V_3.0_Oficial_junio_24.pdf`).
+        7 tipos, 25 subtipos vigentes, 361 incidentes vigentes. Los 12 códigos retirados (dados de baja o
+        cambiados de numeral) se listan aparte y la API los rechaza.
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  version: { type: string, example: '3.0' }
+                  fuente: { type: string }
+                  tipos: { type: array, items: { $ref: '#/components/schemas/CodigoNombre' } }
+                  subtipos: { type: array, items: { type: object, properties: { codigo: { type: string, example: '304' }, nombre: { type: string }, nombreCorto: { type: string, example: Patrimonio }, tipo: { type: string, example: '3' } } } }
+                  incidentes: { type: array, items: { type: object, properties: { codigo: { type: string, example: '30421' }, nombre: { type: string }, prioridad: { $ref: '#/components/schemas/PrioridadCnie' }, tipo: { type: string }, subtipo: { type: string } } } }
+                  retirados: { type: array, items: { type: object, properties: { codigo: { type: string, example: '30902' }, motivo: { type: string }, reemplazo: { type: [string, 'null'], example: '10112' } } } }
   /v1/municipios:
     get:
       tags: [Catálogo]
@@ -138,7 +170,15 @@ paths:
             schema: { $ref: '#/components/schemas/CrearReporte' }
       responses:
         '201': { description: Creado, content: { application/json: { schema: { $ref: '#/components/schemas/Reporte' } } } }
-        '400': { $ref: '#/components/responses/DatosInvalidos' }
+        '400':
+          description: |
+            `datos_invalidos`, `incidente_desconocido`, `escenario_desconocido`, `anonimo_no_permitido`, `falta_seudonimo`,
+            o código CNIE no válido: `cnie_formato` (no tiene 5 dígitos), `cnie_inexistente`, `cnie_retirado` (incluye `reemplazo`
+            cuando el CNIE V 3.0 lo cambió de numeral), `cnie_no_aplica` (solo "Otra emergencia" acepta `codigoCnie`) o `cnie_solo_operador` (el tipo 7, Mal Uso del servicio, solo lo aplica el operador).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorCnie' }
+              example: { codigo: cnie_retirado, campo: codigoCnie, mensaje: 'El código CNIE 30902 ya no está vigente en el CNIE V 3.0; ahora es 10112 (ACCIDENTE DE VEHÍCULO AUTOMOTOR CON PERSONA(S) FALLECIDA(S)).', reemplazo: '10112' }
         '401': { $ref: '#/components/responses/NoAutenticado' }
         '403': { description: '`cuenta_suspendida` o `aceptacion_legal_pendiente`' }
         '429': { description: '`limite_reportes`' }
@@ -170,6 +210,28 @@ paths:
       responses:
         '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Reporte' } } } }
         '409': { description: '`reporte_finalizado`' }
+  /v1/reportes/{folio}/opinion:
+    parameters: [{ $ref: '#/components/parameters/Folio' }]
+    post:
+      tags: [Reportes]
+      summary: Califica la atención o presenta una queja (después del cierre, una vez)
+      description: Si `llegoUnidad` es `no` o la calificación es 1 o 2, queda registrada como queja (`opinion.queja = true`) y aparece en el tablero de la consola.
+      operationId: opinarReporte
+      security: [{ ciudadano: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [calificacion, llegoUnidad]
+              properties:
+                calificacion: { type: integer, minimum: 1, maximum: 5 }
+                llegoUnidad: { type: string, enum: [si, tarde, 'no'] }
+                comentario: { type: string, maxLength: 1000 }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Reporte' } } } }
+        '409': { description: '`reporte_en_curso` u `opinion_ya_registrada`' }
   /v1/reportes/{folio}/mensajes:
     parameters: [{ $ref: '#/components/parameters/Folio' }]
     post:
@@ -184,6 +246,55 @@ paths:
             schema: { type: object, required: [texto], properties: { texto: { type: string, minLength: 1, maxLength: 1000 } } }
       responses:
         '201': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Reporte' } } } }
+  /v1/reportes/{folio}/cuestionario:
+    parameters: [{ $ref: '#/components/parameters/Folio' }]
+    post:
+      tags: [Reportes]
+      summary: Agrega respuestas al protocolo de atención (despachadora 911 virtual)
+      operationId: responderCuestionario
+      description: |
+        Las respuestas se guardan en texto en el folio junto con el texto exacto de la pregunta y la
+        versión del protocolo. Se recalcula la canalización (prioridad, corporaciones de apoyo,
+        alertas) y se envía `incidente.actualizado` al CAD. La prioridad nunca baja.
+      security: [{ ciudadano: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ResponderCuestionario' }
+      responses:
+        '201': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Reporte' } } } }
+        '400': { description: '`respuestas_invalidas`: ninguna pregunta existe en el protocolo vigente' }
+        '409': { description: '`reporte_finalizado`' }
+  /v1/protocolo:
+    get:
+      tags: [Catálogo]
+      summary: Protocolo de atención vigente de la despachadora virtual
+      operationId: protocolo
+      description: Versionado; se actualiza cargando un JSON nuevo (ver docs/protocolos). El actual es PROVISIONAL.
+      responses:
+        '200': { description: OK }
+  /v1/perfil:
+    get:
+      tags: [Perfil]
+      summary: Lugares guardados y escenarios de acceso rápido
+      operationId: perfil
+      security: [{ ciudadano: [] }]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Perfil' } } } }
+    put:
+      tags: [Perfil]
+      summary: Reemplaza el perfil completo
+      operationId: guardarPerfil
+      security: [{ ciudadano: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Perfil' }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Perfil' } } } }
+        '400': { $ref: '#/components/responses/DatosInvalidos' }
   /v1/reportes/{folio}/evidencias:
     parameters: [{ $ref: '#/components/parameters/Folio' }]
     post:
@@ -240,6 +351,7 @@ paths:
         1. `eventoId` ya aplicado: `{ aceptado: true, duplicado: true }`.
         2. `secuencia` menor o igual a la última aceptada: `{ aceptado: true, descartado: 'secuencia_antigua' }`.
         3. Folio finalizado (cancelado, cerrado o improcedente): `{ aceptado: true, descartado: 'reporte_finalizado' }`.
+           La excepción es `incidente.reclasificado`, que corrige la clasificación de un folio cerrado.
         4. Se aplica. Si la transición no es válida responde 409 `transicion_invalida`;
            el evento no se marca como procesado, no se aplica a medias y la secuencia no avanza,
            así que el CAD puede corregir y reintentar con el mismo `eventoId`.
@@ -261,11 +373,37 @@ paths:
           content:
             application/json:
               schema: { type: object, properties: { aceptado: { type: boolean }, duplicado: { type: boolean }, descartado: { type: string, enum: [secuencia_antigua, reporte_finalizado] } } }
-        '400': { description: '`evento_invalido` (incluye `incidente.estado` con `cancelado` o `transferido`) o `json_invalido`' }
+        '400': { description: '`evento_invalido` (incluye `incidente.estado` con `cancelado` o `transferido`), `json_invalido` o un código CNIE no vigente en `incidente.reclasificado` / `incidente.recibido` (`cnie_formato`, `cnie_inexistente`, `cnie_retirado`); el evento no se aplica.' }
         '401': { description: '`firma_invalida`' }
         '403': { description: '`folio_de_otra_jurisdiccion`' }
         '404': { description: '`folio_no_encontrado`' }
         '409': { description: '`transicion_invalida` (el evento no queda como procesado y puede reintentarse)' }
+  /v1/cad/{cadId}/avl:
+    parameters: [{ $ref: '#/components/parameters/CadId' }]
+    post:
+      tags: [Integración CAD]
+      summary: Posiciones GPS (AVL) de las unidades del CAD, en lote
+      description: Firmado igual que los eventos. Alimenta la asignación por cercanía y el mapa de la consola. Las unidades de otro CAD se ignoran; una posición más vieja que la guardada se descarta.
+      operationId: recibirAvl
+      security: [{ cadFirma: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [posiciones]
+              properties:
+                posiciones:
+                  type: array
+                  maxItems: 500
+                  items:
+                    type: object
+                    required: [unidadId, lat, lng]
+                    properties: { unidadId: { type: string }, lat: { type: number }, lng: { type: number }, rumbo: { type: number }, en: { type: string, format: date-time } }
+      responses:
+        '202': { description: OK, content: { application/json: { schema: { type: object, properties: { aceptadas: { type: integer } } } } } }
+        '401': { description: '`firma_invalida`' }
   /v1/cad/{cadId}/evidencias/{evidenciaId}:
     parameters:
       - { $ref: '#/components/parameters/CadId' }
@@ -282,11 +420,301 @@ paths:
           description: Archivo original; encabezado `x-sha256` con su hash
           content: { '*/*': { schema: { type: string, format: binary } } }
         '401': { description: '`enlace_invalido_o_vencido`' }
+  /v1/operador/sesion:
+    post:
+      tags: [Consola de operador]
+      summary: Inicia sesión de operador (token de 12 h). 5 claves incorrectas bloquean 15 min.
+      operationId: sesionOperador
+      security: []
+      requestBody:
+        required: true
+        content: { application/json: { schema: { type: object, required: [usuario, clave], properties: { usuario: { type: string }, clave: { type: string } } } } }
+      responses:
+        '200': { description: 'Token, operador, CAD visibles (con su modo) y versión del protocolo' }
+        '401': { description: '`credenciales_invalidas`' }
+        '429': { description: '`demasiados_intentos`' }
+  /v1/operador/yo:
+    get:
+      tags: [Consola de operador]
+      summary: Operador, CAD que ve y su modo (consola o webhook)
+      operationId: operadorActual
+      security: [{ operador: [] }]
+      responses: { '200': { description: OK } }
+  /v1/operador/reportes:
+    get:
+      tags: [Consola de operador]
+      summary: Bandeja de los CAD del operador (activos; `todos=1` incluye cerrados). Tiempo real en el namespace socket.io `/operacion`.
+      operationId: bandejaOperador
+      security: [{ operador: [] }]
+      parameters: [{ name: todos, in: query, schema: { type: string, enum: ['1'] } }]
+      responses: { '200': { description: '`{ reportes: VistaOperador[] }` con reportante, transcripción, canalización, evidencias firmadas, `operable`, `transiciones`, `escalaAlC5En` (nombre interno), `ruta` (cadOrigen, motivo, detalle, canal) y `respaldo` (texto «Atiende CQ CIAS — …» o null)' } }
+  /v1/operador/reportes/{folio}:
+    get:
+      tags: [Consola de operador]
+      summary: Detalle de un reporte (queda en la auditoría)
+      operationId: reporteOperador
+      security: [{ operador: [] }]
+      parameters: [{ name: folio, in: path, required: true, schema: { type: string } }]
+      responses: { '200': { description: VistaOperador }, '404': { description: '`folio_no_encontrado` (o de un CAD que no ve)' } }
+  /v1/operador/reportes/{folio}/acciones:
+    post:
+      tags: [Consola de operador]
+      summary: Despacha desde la consola (solo CAD en modo consola). Al `recibir`, si AUTO_ASSIGN no es `off`, se asigna sola la unidad más cercana
+      description: |
+        Cada acción se aplica como el evento equivalente de un CAD (incidente.recibido, unidad.asignada, incidente.estado,
+        mensaje.operador, incidente.transferido, incidente.reclasificado). Una transferencia envía el alta completa al CAD destino.
+        `reclasificar` corrige el código CNIE (también con el reporte ya cerrado) y deja en la bitácora `cnie_corregido`
+        con el código anterior, el nuevo, el secundario y el motivo.
+      operationId: accionOperador
+      security: [{ operador: [] }]
+      parameters: [{ name: folio, in: path, required: true, schema: { type: string } }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - { type: object, required: [accion], properties: { accion: { const: recibir } } }
+                - { type: object, required: [accion, unidadId], description: 'Sin etaMinutos, la llegada se calcula por ruta desde el GPS de la unidad.', properties: { accion: { const: asignar }, unidadId: { type: string }, etaMinutos: { type: integer, minimum: 0, maximum: 240 } } }
+                - { type: object, required: [accion], description: 'Asigna la unidad libre más cercana de la corporación principal.', properties: { accion: { const: asignar_cercana } } }
+                - { type: object, required: [accion, estado], properties: { accion: { const: estado }, estado: { type: string, enum: [en_camino, en_sitio, cerrado, improcedente] }, nota: { type: string } } }
+                - { type: object, required: [accion, texto], properties: { accion: { const: mensaje }, texto: { type: string, maxLength: 1000 } } }
+                - { type: object, required: [accion, cadDestinoId], properties: { accion: { const: transferir }, cadDestinoId: { type: string }, motivo: { type: string } } }
+                - { type: object, required: [accion, codigoCnie], description: 'Incidente vigente del CNIE V 3.0, salvo tipo 7 (usa recatalogar_mal_uso). `codigoCnieSecundario` null lo quita; omitido conserva el anterior.', properties: { accion: { const: reclasificar }, codigoCnie: { type: string, pattern: '^\d{5}$', example: '31112' }, codigoCnieSecundario: { type: [string, 'null'], example: '10225' }, motivo: { type: string, maxLength: 500 } } }
+                - { type: object, required: [accion, codigoCnie, motivo], description: 'Recataloga a Mal Uso del servicio (Improcedentes), tipo 7, tras verificar el reporte. Motivo obligatorio. Queda en el historial con el tipo original; el folio cuenta como improcedente en estadística y SESNSP. Se puede hacer con el folio cerrado.', properties: { accion: { const: recatalogar_mal_uso }, codigoCnie: { type: string, pattern: '^7\d{4}$', example: '70107' }, motivo: { type: string, minLength: 3, maxLength: 200 } } }
+      responses:
+        '200': { description: 'VistaOperador actualizada (incluye `cnie`, `cnieEtiqueta`, `origen` app/911 y `tipoTelefono`)' }
+        '400': { description: '`unidad_desconocida`, `cad_destino_invalido`, `datos_invalidos`, `cnie_formato` / `cnie_inexistente` / `cnie_retirado`, `usar_recatalogar_mal_uso`, `no_es_mal_uso`, `motivo_obligatorio`', content: { application/json: { schema: { $ref: '#/components/schemas/ErrorCnie' } } } }
+        '404': { description: '`folio_no_encontrado`' }
+        '409': { description: '`cad_con_sistema_propio`, `reporte_cerrado`, `ya_recibido`, `transicion_invalida`, `sin_unidades_disponibles` o `ya_recatalogado`' }
+  /v1/operador/reportantes/{telefono}:
+    get:
+      tags: [Consola de operador]
+      summary: Alta por 911, paso 1. ¿El número ya está dado de alta como reportante? (queda en la auditoría)
+      operationId: consultarReportante
+      security: [{ operador: [] }]
+      parameters: [{ name: telefono, in: path, required: true, schema: { type: string }, example: '4421234567' }]
+      responses:
+        '200': { description: '`{ telefono, registrado, reportante: { nombre, registradoEn, origen: app|911, folios } | null }`' }
+        '400': { description: '`telefono_invalido`' }
+  /v1/operador/reportes/911:
+    post:
+      tags: [Consola de operador]
+      summary: «Iniciar nuevo reporte». Alta de un reporte que llegó por teléfono al 911, con el mismo cuestionario, folio, enrutado e historial que la app
+      description: Si el número no está registrado, se crea el reportante con los datos capturados (sin aceptación legal; ver PENDIENTES-JURIDICO B8). El folio queda con origen 911 y tipo de línea.
+      operationId: alta911
+      security: [{ operador: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [telefono, tipoTelefono, incidenteId, ubicacion]
+              properties:
+                telefono: { type: string, example: '+52 442 123 4567' }
+                nombre: { type: string, maxLength: 80, description: Obligatorio si el número no está registrado }
+                tipoTelefono: { type: string, enum: [celular, fijo] }
+                incidenteId: { type: string, example: robo-en-curso }
+                descripcion: { type: string, maxLength: 1000 }
+                ubicacion: { $ref: '#/components/schemas/Ubicacion' }
+                respuestas: { type: array, items: { type: object, properties: { preguntaId: { type: string }, respuesta: {} } } }
+                prioridad: { type: string, enum: [alta, media, baja], description: Si se omite, la del protocolo }
+                codigoCnie: { type: string, description: 'Opcional; cualquier incidente vigente salvo tipo 7' }
+      responses:
+        '201': { description: '`{ reporte: VistaOperador, reportanteNuevo: boolean }`' }
+        '400': { description: '`telefono_invalido`, `falta_nombre`, `incidente_desconocido`, `cnie_solo_recatalogar` o errores CNIE' }
+  /v1/operador/unidades:
+    get:
+      tags: [Consola de operador]
+      summary: Unidades de los CAD del operador, con `ocupadaEn` (folio que atienden) y `posicion` (último GPS)
+      operationId: unidadesOperador
+      security: [{ operador: [] }]
+      responses: { '200': { description: OK } }
+    post:
+      tags: [Municipios]
+      summary: Registra o da de baja una unidad (patrulla, motopatrulla, ambulancia, bomberos) de un CAD en Modo B
+      operationId: guardarUnidad
+      security: [{ operador: [] }]
+      responses: { '200': { description: OK }, '403': { description: '`cad_ajeno`' }, '409': { description: '`unidad_de_otro_cad` o `unidad_ocupada`' } }
+  /v1/operador/tiempos:
+    get:
+      tags: [Consola de operador]
+      summary: Tablero de tiempos de respuesta por etapa contra su meta (provisional), calificaciones y quejas
+      operationId: tiemposOperador
+      security: [{ operador: [] }]
+      responses: { '200': { description: '`metas`, `resumen` por etapa (promedio, mediana, % en meta), `reportes` (con `cnie`), `quejas`, `calificacionPromedio` y `porCnie` { `tipos`, `subtipos` }: por grupo CNIE, `reportes`, `quejas` y `llegada` (promedio, mediana, % en meta). Los folios sin clasificación van en `sin`.' } }
+  /v1/admin/cads:
+    get:
+      tags: [Municipios]
+      summary: Los 19 CAD (18 municipios y CQ CIAS) con modo, estado, conexión y casos de prueba. Solo supervisión.
+      operationId: listaCads
+      security: [{ operador: [] }]
+      responses: { '200': { description: OK } }
+  /v1/admin/cads/{cadId}:
+    parameters: [{ $ref: '#/components/parameters/CadId' }]
+    get:
+      tags: [Municipios]
+      summary: Alta de un CAD (incluye polígono; nunca el secreto)
+      operationId: verCad
+      security: [{ operador: [] }]
+      responses: { '200': { description: OK } }
+    put:
+      tags: [Municipios]
+      summary: 'Alta o cambio: nombre, clave (5 dígitos), modo, polígono, webhookUrl, secreto HMAC, certificadoSha256, ipsPermitidas, contactoTecnico. Ver docs/interconexion/ALTA-MUNICIPIO.md'
+      operationId: guardarCad
+      security: [{ operador: [] }]
+      responses: { '200': { description: OK }, '400': { $ref: '#/components/responses/DatosInvalidos' } }
+  /v1/admin/cads/{cadId}/casos/{caso}:
+    parameters: [{ $ref: '#/components/parameters/CadId' }, { name: caso, in: path, required: true, schema: { type: string, enum: [acuse, asignacion, gps, cierre, reclasificacion, transferencia, reintentos, duplicado] } }]
+    post:
+      tags: [Municipios]
+      summary: Registra el resultado de un caso de prueba `{ ok, detalle }`
+      operationId: registrarCaso
+      security: [{ operador: [] }]
+      responses: { '200': { description: OK } }
+  /v1/admin/cads/{cadId}/estado:
+    parameters: [{ $ref: '#/components/parameters/CadId' }]
+    post:
+      tags: [Municipios]
+      summary: '`{ estado: pruebas | activo | suspendido, motivo? }`'
+      operationId: estadoCad
+      security: [{ operador: [] }]
+      responses: { '200': { description: OK }, '409': { description: '`casos_pendientes`, `falta_mtls_o_ips` o `sin_unidades`' } }
+  /v1/admin/cads/{cadId}/migrar:
+    parameters: [{ $ref: '#/components/parameters/CadId' }]
+    post:
+      tags: [Municipios]
+      summary: Migra de Modo B a Modo A sin perder folios; reenvía los activos como incidente.creado con estadoActual
+      operationId: migrarCad
+      security: [{ operador: [] }]
+      responses: { '200': { description: OK }, '409': { description: '`no_es_consola` o `casos_pendientes`' } }
+  /v1/admin/cads/{cadId}/bandeja:
+    parameters: [{ $ref: '#/components/parameters/CadId' }, { name: folio, in: query, schema: { type: string } }]
+    get:
+      tags: [Municipios]
+      summary: Entregas hacia el CAD con intentos y estado
+      operationId: bandejaCad
+      security: [{ operador: [] }]
+      responses: { '200': { description: OK } }
+  /v1/admin/cads/{cadId}/reenviar:
+    parameters: [{ $ref: '#/components/parameters/CadId' }]
+    post:
+      tags: [Municipios]
+      summary: 'Reentrega el alta de un folio con el mismo eventoId `{ folio }`'
+      operationId: reenviarCad
+      security: [{ operador: [] }]
+      responses: { '200': { description: OK } }
+  /v1/admin/auditoria:
+    get:
+      tags: [Municipios]
+      summary: Bitácora de un folio
+      operationId: auditoria
+      security: [{ operador: [] }]
+      parameters: [{ name: folio, in: query, required: true, schema: { type: string } }]
+      responses: { '200': { description: OK } }
+  /v1/operador/estadistica:
+    get:
+      tags: [Reportes por municipio]
+      summary: Volumen, tiempos y quejas con desgloses por municipio (clave de 5 dígitos), CAD, CNIE (tipo, subtipo, incidente), corporación y unidad. Igual en Modo A y Modo B.
+      operationId: estadistica
+      security: [{ operador: [] }]
+      parameters:
+        - { name: cadId, in: query, schema: { type: string } }
+        - { name: municipio, in: query, schema: { type: string, pattern: '^22\d{3}$' } }
+        - { name: periodo, in: query, schema: { type: string, enum: [diario, semanal, mensual] } }
+        - { name: fecha, in: query, schema: { type: string, format: date } }
+        - { name: desde, in: query, schema: { type: string, format: date } }
+        - { name: hasta, in: query, schema: { type: string, format: date } }
+      responses: { '200': { description: OK } }
+  /v1/operador/estadistica/folios:
+    get:
+      tags: [Reportes por municipio]
+      summary: Tabla dinámica de la consola, un renglón por folio con nombre y teléfono que ve el operador (mismos filtros). Queda en la auditoría
+      description: Campos de FilaFolio (packages/shared/src/folios.ts) — folio, fecha, municipio, CNIE, estado, prioridad, unidad, corporación, canal (app, 911, anonimo), tipoTelefono, nombre, telefono y demora. La búsqueda, los filtros por columna, el orden y la exportación de lo filtrado se hacen en la consola.
+      operationId: tablaFolios
+      security: [{ operador: [] }]
+      responses: { '200': { description: '`{ filas: FilaFolio[] }`' } }
+  /v1/operador/estadistica/folios.csv:
+    get:
+      tags: [Reportes por municipio]
+      summary: Un renglón por folio, sin datos personales (mismos filtros)
+      description: >
+        Columnas folio, fecha_local, municipio_clave, municipio, cad_origen, cad_responsable_actual
+        (tras escalamiento o transferencia), motivo_respaldo, canal (911 o 089), estado, prioridad_operativa,
+        cnie_*, corporacion, unidad, tiempos por etapa (solo etapas terminadas), llegada_meta_s,
+        llegada_en_meta y queja.
+      operationId: foliosCsv
+      security: [{ operador: [] }]
+      responses: { '200': { description: text/csv } }
+  /v1/operador/cads/{cadId}/disponibilidad:
+    post:
+      tags: [Municipios]
+      summary: Marca un CAD sin operador disponible (o de nuevo disponible). Mientras esté sin capacidad, los folios nuevos los atiende el CQ CIAS.
+      operationId: disponibilidad
+      security: [{ operador: [] }]
+      parameters: [{ name: cadId, in: path, required: true, schema: { type: string } }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [sinOperador]
+              properties:
+                sinOperador: { type: boolean }
+                nota: { type: string, maxLength: 200 }
+      responses:
+        '200': { description: 'Disponibilidad guardada (queda en la auditoría como cad_sin_operador o cad_con_operador)' }
+        '403': { description: 'cad_ajeno: el operador no ve ese CAD' }
+  /v1/operador/sesnsp:
+    get:
+      tags: [Reportes por municipio]
+      summary: Meses disponibles y cierres del reporte mensual al SESNSP. Solo supervisión.
+      operationId: sesnsp
+      security: [{ operador: [] }]
+      responses: { '200': { description: OK } }
+  /v1/operador/sesnsp/{mes}:
+    parameters: [{ name: mes, in: path, required: true, schema: { type: string, pattern: '^\d{4}-\d{2}$' } }]
+    get:
+      tags: [Reportes por municipio]
+      summary: Reporte del mes por clave de 5 dígitos y código CNIE (borrador o cerrado)
+      operationId: sesnspMes
+      security: [{ operador: [] }]
+      responses: { '200': { description: OK } }
+  /v1/operador/sesnsp/{mes}/cerrar:
+    parameters: [{ name: mes, in: path, required: true, schema: { type: string, pattern: '^\d{4}-\d{2}$' } }]
+    post:
+      tags: [Reportes por municipio]
+      summary: Congela el mes (solo meses terminados). Las correcciones posteriores salen como ajustes del mes siguiente.
+      operationId: cerrarMes
+      security: [{ operador: [] }]
+      responses: { '200': { description: OK }, '409': { description: '`mes_en_curso` o `mes_ya_cerrado`' } }
+  /v1/operador/sesnsp/{mes}/{archivo}:
+    parameters:
+      - { name: mes, in: path, required: true, schema: { type: string, pattern: '^\d{4}-\d{2}$' } }
+      - { name: archivo, in: path, required: true, schema: { type: string, enum: [reporte.csv, ajustes.csv, reporte.xlsx] } }
+    get:
+      tags: [Reportes por municipio]
+      summary: Exportación CSV o Excel del reporte mensual
+      operationId: archivoSesnsp
+      security: [{ operador: [] }]
+      responses: { '200': { description: text/csv o xlsx } }
+  /v1/publico/tiempos:
+    get:
+      tags: [Reportes por municipio]
+      summary: Versión pública agregada por municipio (sin datos personales ni folios)
+      operationId: tiemposPublicos
+      responses: { '200': { description: OK } }
 components:
   securitySchemes:
     ciudadano:
       type: http
       scheme: bearer
+    operador:
+      type: http
+      scheme: bearer
+      description: Token de `POST /v1/operador/sesion`. No sirve para los endpoints del ciudadano ni al revés.
     cadFirma:
       type: apiKey
       in: header
@@ -304,7 +732,7 @@ components:
       name: cadId
       in: path
       required: true
-      schema: { type: string, enum: [cad-queretaro, cad-corregidora, cad-el-marques, c5-queretaro] }
+      schema: { type: string, enum: [cad-amealco-de-bonfil, cad-pinal-de-amoles, cad-arroyo-seco, cad-cadereyta-de-montes, cad-colon, cad-corregidora, cad-ezequiel-montes, cad-huimilpan, cad-jalpan-de-serra, cad-landa-de-matamoros, cad-el-marques, cad-pedro-escobedo, cad-penamiller, cad-queretaro, cad-san-joaquin, cad-san-juan-del-rio, cad-tequisquiapan, cad-toliman, c5-queretaro] }
   responses:
     DatosInvalidos:
       description: '`datos_invalidos`'
@@ -334,9 +762,15 @@ components:
       type: object
       properties:
         id: { type: string, example: robo-en-curso }
-        categoria: { type: string, enum: [seguridad, medico, proteccion_civil, servicios_publicos] }
-        nombreCiudadano: { type: string }
-        prioridad: { type: string, enum: [alta, media, baja] }
+        categoria: { type: string, enum: [seguridad, medico, proteccion_civil, asistencia], description: 'Alineada con los tipos 3, 1, 2 y 5 del CNIE. `asistencia` sustituye a `servicios_publicos`.' }
+        nombreCorto: { type: string, example: Me están robando, description: 'Nombre corto: el mismo en la app ciudadana, la consola y el CAD.' }
+        nombreCiudadano: { type: string, description: 'Descripción más larga para listas y la despachadora virtual.' }
+        codigoCnieTipo: { oneOf: [{ $ref: '#/components/schemas/CodigoNombre' }, { type: 'null' }], description: 'null solo en "Otra emergencia".' }
+        codigoCnieSubtipo: { oneOf: [{ $ref: '#/components/schemas/CodigoNombre' }, { type: 'null' }] }
+        codigoCnie: { oneOf: [{ $ref: '#/components/schemas/CodigoNombre' }, { type: 'null' }], description: 'Incidente de 5 dígitos; null cuando se afina con una respuesta o lo asigna el operador.' }
+        prioridadCnie: { oneOf: [{ $ref: '#/components/schemas/PrioridadCnie' }, { type: 'null' }], description: 'Prioridad del CNIE; puede diferir de `prioridad` (operativa).' }
+        codigoCnieSecundario: { $ref: '#/components/schemas/CodigoNombre' }
+        prioridad: { type: string, enum: [alta, media, baja], description: Prioridad operativa de POL-IAQ. }
         corporacionSugerida: { type: string }
         preguntasGuia:
           type: array
@@ -349,8 +783,79 @@ components:
         ubicacion: { $ref: '#/components/schemas/Ubicacion' }
         descripcion: { type: string, maxLength: 1000 }
         respuestas: { type: object, additionalProperties: { oneOf: [{ type: string }, { type: number }, { type: boolean }] } }
-        esPanico: { type: boolean, default: false }
+        asistenciaDirecta: { type: boolean, default: false, description: 'Botón de asistencia directa (antes "botón de pánico"): prioridad alta.' }
+        escenarioId: { type: string, description: 'Escenario de acceso rápido del perfil. Sus respuestas previas entran al cuestionario.' }
+        cuestionario: { $ref: '#/components/schemas/ResponderCuestionario' }
         ocultarIdentidadAUnidad: { type: boolean, default: false }
+        identidad: { type: string, enum: [completa, seudonimo, anonimo], default: completa, description: 'Cómo lo ven operador, unidad y CAD. `anonimo` solo en incidentes no violentos (`anonimo_no_permitido`); `seudonimo` exige `alias`.' }
+        alias: { type: string, minLength: 2, maxLength: 40 }
+        codigoCnie: { type: string, pattern: '^\d{5}$', description: 'Solo con incidenteId "otro": incidente vigente del CNIE V 3.0 que el ciudadano eligió en el catálogo completo. Inexistente o retirado da 400.' }
+    ResponderCuestionario:
+      type: object
+      required: [entradas]
+      properties:
+        via: { type: string, enum: [texto, voz, escenario, formulario], default: texto }
+        entradas:
+          type: array
+          minItems: 1
+          maxItems: 40
+          items:
+            type: object
+            required: [preguntaId, respuesta]
+            properties:
+              preguntaId: { type: string }
+              respuesta: { oneOf: [{ type: string }, { type: number }, { type: boolean }], description: 'Para preguntas cerradas se acepta "no_sabe".' }
+              textoOriginal: { type: string, maxLength: 1000, description: Lo que dijo o escribió la persona antes de interpretarlo. }
+    Canalizacion:
+      type: object
+      properties:
+        prioridad: { type: string, enum: [alta, media, baja] }
+        corporaciones: { type: array, items: { type: string }, description: La primera se despacha; las demás son apoyo. }
+        alertas: { type: array, items: { type: string } }
+    LugarGuardado:
+      type: object
+      required: [id, nombre, tipo, ubicacion]
+      properties:
+        id: { type: string, pattern: '^[a-z0-9-]{1,40}$' }
+        nombre: { type: string, maxLength: 60 }
+        tipo: { type: string, enum: [casa, familiar, trabajo, escuela, otro] }
+        ubicacion: { type: object, properties: { lat: { type: number }, lng: { type: number }, referencia: { type: string, maxLength: 280 } } }
+        vulnerables: { type: array, items: { type: string, enum: [adulto_mayor, ninos, discapacidad, enfermedad_cronica, embarazo] } }
+        infoMedica: { type: string, maxLength: 280, description: Dato sensible opcional. }
+    Escenario:
+      type: object
+      required: [id, lugarId, titulo, incidenteId]
+      properties:
+        id: { type: string, pattern: '^[a-z0-9-]{1,40}$' }
+        lugarId: { type: string }
+        titulo: { type: string, maxLength: 60 }
+        incidenteId: { type: string }
+        respuestasPrevias: { type: object, additionalProperties: { oneOf: [{ type: string }, { type: number }, { type: boolean }] } }
+        descripcion: { type: string, maxLength: 280 }
+    Perfil:
+      type: object
+      required: [lugares, escenarios]
+      properties:
+        lugares: { type: array, maxItems: 10, items: { $ref: '#/components/schemas/LugarGuardado' } }
+        escenarios: { type: array, maxItems: 30, items: { $ref: '#/components/schemas/Escenario' } }
+    CodigoNombre:
+      type: object
+      required: [codigo, nombre]
+      properties:
+        codigo: { type: string, example: '30202' }
+        nombre: { type: string, example: DETONACIÓN POR ARMA DE FUEGO }
+    PrioridadCnie:
+      type: string
+      enum: [ALTA, MEDIA, BAJA]
+    ClasificacionCnie:
+      $ref: './asyncapi.yaml#/components/schemas/ClasificacionCnie'
+    ErrorCnie:
+      type: object
+      properties:
+        codigo: { type: string, enum: [cnie_formato, cnie_inexistente, cnie_retirado, cnie_no_aplica, cnie_solo_operador] }
+        campo: { type: string, enum: [codigoCnie, codigoCnieSecundario] }
+        mensaje: { type: string }
+        reemplazo: { type: string, description: Código vigente que sustituye a uno cambiado de numeral. }
     Reporte:
       type: object
       properties:
@@ -359,8 +864,21 @@ components:
         estado: { $ref: '#/components/schemas/Estado' }
         estadoTexto: { type: string, example: La unidad va en camino }
         ubicacion: { $ref: '#/components/schemas/Ubicacion' }
-        municipioClave: { type: [string, 'null'], example: '006' }
-        esPanico: { type: boolean }
+        municipioClave: { type: [string, 'null'], pattern: '^22\d{3}$', example: '22016', description: 'Clave INEGI de 5 dígitos (22001–22018); el folio conserva los 3 dígitos del municipio.' }
+        asistenciaDirecta: { type: boolean }
+        cnieSubtipo: { type: [string, 'null'], example: '304', description: 'Subtipo CNIE para el seguimiento ("Robo (CNIE 304)").' }
+        escenarioId: { type: [string, 'null'] }
+        cuestionario:
+          type: object
+          properties:
+            protocoloVersion: { type: string }
+            protocoloEstado: { type: string, enum: [provisional, vigente, retirado] }
+            entradas:
+              type: array
+              items: { type: object, properties: { preguntaId: { type: string }, pregunta: { type: string }, respuesta: {}, respuestaTexto: { type: string }, via: { type: string }, en: { type: string, format: date-time } } }
+            pendientes: { type: array, items: { type: string }, description: Preguntas del protocolo vigente que faltan. }
+        canalizacion: { $ref: '#/components/schemas/Canalizacion' }
+        recomendaciones: { type: array, items: { type: string }, description: Indicaciones mientras llega la unidad. }
         unidad:
           type: [object, 'null']
           properties:
@@ -369,6 +887,7 @@ components:
             etaMinutos: { type: number }
             lat: { type: number }
             lng: { type: number }
+            rumbo: { type: number, description: Grados desde el norte }
             actualizadoEn: { type: string, format: date-time }
         evidencias:
           type: array
