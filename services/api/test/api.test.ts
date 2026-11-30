@@ -1,7 +1,7 @@
 import 'reflect-metadata';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import request from 'supertest';
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, createHmac, randomUUID } from 'node:crypto';
 import { io as ioClient } from 'socket.io-client';
 import type { INestApplication } from '@nestjs/common';
 import { AVISO_PRIVACIDAD_VERSION, TERMINOS_VERSION, firmar } from '@pol-iaq/shared';
@@ -240,5 +240,37 @@ describe('protecciones operativas', () => {
     await new Promise((r) => setTimeout(r, 600));
     const bandeja = app.get(DespachadorCadService).bandeja.filter((e) => e.evento.folio === folio && e.evento.tipo === 'incidente.creado');
     expect(bandeja.map((e) => e.cadId)).toEqual(['cad-corregidora', 'cad-queretaro', 'c5-queretaro']);
+  });
+  it('una transferencia de regreso le da al CAD que la recibe su ventana completa', async () => {
+    const token = await registrar('+524428888886');
+    const folio = (await http.post('/v1/reportes').set({ authorization: `Bearer ${token}` }).send({ incidenteId: 'agresion', ubicacion: { lat: 20.539, lng: -100.442 } })).body.folio;
+    expect((await eventoCad('cad-corregidora', SECRETO_CORR, { folio, secuencia: 1, tipo: 'incidente.recibido', datos: { folioCad: 'CORR-11' } })).status).toBe(202);
+    expect((await eventoCad('cad-corregidora', SECRETO_CORR, { folio, secuencia: 2, tipo: 'incidente.transferido', datos: { cadDestinoId: 'cad-queretaro', motivo: 'Ida' } })).status).toBe(202);
+    await new Promise((r) => setTimeout(r, 200));
+    expect((await eventoCad('cad-queretaro', 'secreto-qro', { folio, secuencia: 1, tipo: 'incidente.transferido', datos: { cadDestinoId: 'cad-corregidora', motivo: 'Regreso' } })).status).toBe(202);
+    const creados = () => app.get(DespachadorCadService).bandeja.filter((e) => e.evento.folio === folio && e.evento.tipo === 'incidente.creado').map((e) => e.cadId);
+    // Ya venció el plazo de la ida (0.3 s), pero no el del regreso.
+    await new Promise((r) => setTimeout(r, 200));
+    expect(creados()).toEqual(['cad-corregidora', 'cad-queretaro', 'cad-corregidora']);
+    await new Promise((r) => setTimeout(r, 250));
+    expect(creados()).toEqual(['cad-corregidora', 'cad-queretaro', 'cad-corregidora', 'c5-queretaro']);
+  });
+});
+
+describe('enlaces firmados de evidencia', () => {
+  it('acepta un enlace válido y rechaza uno alterado, de otro CAD o vencido', () => {
+    const d = app.get(DespachadorCadService);
+    const firma = (id: string, cadId: string, exp: number) => createHmac('sha256', config.secretoTokens).update(`${id}.${cadId}.${exp}`).digest('hex');
+    const exp = Math.floor(Date.now() / 1000) + 60;
+    const valida = firma('ev-1', 'cad-queretaro', exp);
+    expect(d.firmaEnlaceValida('ev-1', 'cad-queretaro', exp, valida)).toBe(true);
+    expect(d.firmaEnlaceValida('ev-1', 'cad-queretaro', exp, (valida[0] === 'a' ? 'b' : 'a') + valida.slice(1))).toBe(false);
+    expect(d.firmaEnlaceValida('ev-1', 'cad-queretaro', exp, valida.slice(1))).toBe(false);
+    expect(d.firmaEnlaceValida('ev-1', 'cad-corregidora', exp, valida)).toBe(false);
+    expect(d.firmaEnlaceValida('ev-2', 'cad-queretaro', exp, valida)).toBe(false);
+    expect(d.firmaEnlaceValida('ev-1', 'cad-queretaro', exp + 1, valida)).toBe(false);
+    const vencido = Math.floor(Date.now() / 1000) - 1;
+    expect(d.firmaEnlaceValida('ev-1', 'cad-queretaro', vencido, firma('ev-1', 'cad-queretaro', vencido))).toBe(false);
+    expect(d.firmaEnlaceValida('ev-1', 'cad-queretaro', exp, undefined as unknown as string)).toBe(false);
   });
 });

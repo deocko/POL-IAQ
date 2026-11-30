@@ -4,7 +4,7 @@ info:
   version: 1.0.0
   description: |
     Contrato de eventos entre Pol-IAQ y los CAD municipales (Querétaro, Corregidora,
-    El Marqués) y el C5 del Estado de Querétaro.
+    El Marqués) y el CQ CIAS (Centro de Información y Análisis para la Seguridad de Querétaro).
 
     Transporte en el piloto: webhooks HTTPS en ambos sentidos.
     - Pol-IAQ -> CAD: POST al `webhookUrl` del adaptador del CAD.
@@ -15,9 +15,12 @@ info:
       HMAC-SHA256 de `${timestamp}.${cuerpo}` con el secreto compartido del CAD.
       Ventana de 300 s. En producción, además, mTLS y lista de IPs permitidas.
     - Idempotencia: `eventoId` (UUID) único; el receptor ignora repetidos. También va en `idempotency-key`.
+      Un evento rechazado (p. ej. 409 por transición inválida) no cuenta como procesado: se puede reintentar.
+      Los eventos sobre un folio finalizado se aceptan sin aplicarse (`descartado: reporte_finalizado`).
     - Orden: `secuencia` crece por folio y por emisor; se descartan eventos con secuencia vieja.
     - Entrega: el emisor reintenta con espera exponencial (0, 1, 2, 4, 8, 16 s) hasta recibir 2xx.
-    - Acuse: el CAD debe enviar `incidente.recibido` en menos de 30 s; si no, Pol-IAQ escala al C5.
+    - Acuse: el CAD debe enviar `incidente.recibido` en menos de 30 s; si no, Pol-IAQ escala al CQ CIAS.
+      Lo mismo aplica al CAD destino de una transferencia, con una ventana completa por cada envío.
     - Evidencia: nunca va embebida; se envían enlaces firmados con vigencia de 15 minutos y su SHA-256.
 channels:
   haciaCad:
@@ -64,7 +67,7 @@ components:
       summary: Posición de la unidad cada 5 a 10 s (la primera pasa a "en_camino")
       payload: { $ref: '#/components/schemas/UnidadPosicion' }
     incidenteEstado:
-      summary: Cambio de estado (en_sitio, cerrado, improcedente)
+      summary: Cambio de estado (validado, asignado, en_camino, en_sitio, cerrado, improcedente); `cancelado` y `transferido` no se aceptan aquí
       payload: { $ref: '#/components/schemas/IncidenteEstado' }
     incidenteTransferido:
       summary: Canalizado a otro CAD o corporación; el folio no cambia
