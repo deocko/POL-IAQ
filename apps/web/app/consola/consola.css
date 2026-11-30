@@ -442,3 +442,72 @@ details.c-tarjeta > summary { cursor: pointer; font-weight: 700; min-height: var
   .c-sugerencia-tipo { min-width: 5.5em; }
 }
 .c-colonia > .c-enlace { justify-self: start; min-height: var(--toque); }
+
+/* ── Mensaje 14: consola minimalista y organizada ───────────────────────────────────────
+ * - Una acción principal por vista: «Iniciar nuevo reporte» solo en la barra fija de la bandeja; en el
+ *   detalle, el siguiente paso del folio en la barra de acciones fija (abajo), con Asignar, Transferir,
+ *   Cerrar y Recatalogar agrupadas como secundarias.
+ * - Menos ruido: el estado en gris (salvo «Nuevo»), sin chips repetidos de prioridad; el semáforo y las
+ *   insignias de prioridad conservan colores, significado y umbrales.
+ * - Detalle en siete secciones (Resumen, Ubicación, Tiempos, Unidad, Evidencia, Mensajes, Historial)
+ *   con un índice fijo arriba. Todo control interactivo mide al menos 44 × 44 px. */
+.c-filtros-bandeja .c-campo-linea select, .c-campo-texto input, .c-chip-quitar { min-height: var(--toque); }
+
+/* Bandeja: tarjetas más limpias */
+.c-item { padding: var(--e3); }
+.c-item .c-etiquetas { margin: 6px 0 4px; align-items: center; }
+.c-item-titulo strong { font-size: 1rem; }
+.c-item-cnie { font-size: .78rem; font-weight: 600; color: var(--suave); }
+.c-item .c-chip:not(.e-recibido):not(.c-chip-alerta):not(.c-chip-911):not(.c-chip-aviso),
+.c-titulo .c-chip[class*=" e-"]:not(.e-recibido) { background: var(--superficie); color: var(--texto); }
+
+/* Detalle del folio */
+.c-folio { display: flex; flex-direction: column; }
+.c-folio-arriba { position: sticky; top: 0; z-index: 6; background: var(--fondo); padding-bottom: var(--e1); }
+.c-secciones { display: flex; gap: 2px; overflow-x: auto; scrollbar-width: none; margin: 0 calc(-1 * var(--e1)); }
+.c-secciones::-webkit-scrollbar { display: none; }
+.c-secciones button { flex: none; min-height: var(--toque); min-width: var(--toque); padding: 0 12px; font: inherit; font-size: .875rem; font-weight: 600; color: var(--suave); background: transparent; border: 0; border-radius: var(--r-pill); cursor: pointer; white-space: nowrap; }
+.c-secciones button:hover, .c-secciones button:focus-visible { background: var(--superficie); color: var(--texto); }
+.c-seccion { display: grid; gap: var(--e3); margin-top: var(--e4); scroll-margin-top: 104px; min-width: 0; }
+#sec-resumen { margin-top: var(--e2); }
+.c-seccion > .c-tarjeta { margin: 0; min-width: 0; }
+.c-seccion-titulo { margin: 0; font-size: .75rem; font-weight: 700; text-transform: uppercase; letter-spacing: .06em; color: var(--suave); }
+.c-folio h4 { margin: 0 0 4px; font-size: .875rem; }
+.c-titulo h2 { margin: 0; }
+.c-folio-id { font-weight: 700; font-variant-numeric: tabular-nums; margin: 6px 0 2px; overflow-wrap: anywhere; }
+.c-datos-rejilla { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap: var(--e3); margin-top: var(--e3); padding-top: var(--e3); border-top: 1px solid var(--borde); }
+.c-cnie .c-cnie-etiqueta { margin: 2px 0 4px; }
+.c-cnie > .c-boton-sec { margin-top: var(--e2); min-height: var(--toque); }
+.c-texto-alerta { color: var(--asistencia); font-weight: 700; }
+.c-plegable > summary { font-size: .9375rem; }
+.c-evidencias + * { margin-top: var(--e2); }
+
+/* Barra de acciones fija del folio */
+.c-barra-acciones-folio { position: sticky; bottom: 0; z-index: 7; margin-top: var(--e4); padding: var(--e2) 0 calc(var(--e2) + env(safe-area-inset-bottom)); background: var(--fondo); border-top: 1px solid var(--borde); box-shadow: 0 -8px 16px -12px rgba(11, 22, 48, .35); }
+.c-acciones-folio { display: flex; flex-wrap: wrap; gap: var(--e2); align-items: stretch; }
+.c-accion-principal { flex: 1 1 200px; min-height: var(--toque); }
+.c-acciones-sec { flex: 2 1 340px; display: grid; grid-template-columns: repeat(auto-fit, minmax(80px, 1fr)); gap: var(--e2); }
+.c-acciones-sec button { min-height: var(--toque); padding: 0 8px; white-space: nowrap; }
+.c-acciones-sec button.activa { border-color: var(--primario); background: var(--primario-suave); color: var(--primario); }
+.c-acciones-sec button:disabled { opacity: .45; cursor: not-allowed; }
+.c-panel-accion { max-height: min(60vh, 520px); overflow-y: auto; overscroll-behavior: contain; margin-bottom: var(--e2); padding: var(--e2) var(--e3) var(--e3); background: var(--tarjeta); border: 1px solid var(--borde-fuerte); border-radius: var(--r-m); box-shadow: var(--sombra-alta); }
+.c-panel-accion h4 { margin: 0; }
+.c-panel-accion .c-hoja-cerrar { min-width: var(--toque); min-height: var(--toque); font: inherit; font-size: 1.5rem; line-height: 1; border: 0; border-radius: 50%; background: transparent; color: var(--texto); cursor: pointer; }
+.c-panel-accion .c-tarjeta { margin: var(--e3) 0 0; box-shadow: none; }
+.c-panel-accion .c-form select, .c-panel-accion .c-form input, .c-panel-accion .c-form button, .c-panel-accion .c-botones button, .c-panel-accion .c-ancho { min-height: var(--toque); }
+.c-form input, .c-form select, .c-form button { min-height: var(--toque); }
+
+@media (max-width: 767.98px) {
+  .c-folio-arriba { top: var(--alto-barra); }
+  .c-seccion { scroll-margin-top: calc(var(--alto-barra) + 104px); }
+  .c-accion-principal { flex-basis: 100%; }
+  .c-acciones-sec { flex-basis: 100%; }
+}
+@media print {
+  .c-barra-acciones-folio, .c-secciones { display: none !important; }
+}
+@media (min-width: 768px) {
+  /* La altura fija de las columnas solo se respeta si no crecen como elemento flexible;
+     así la bandeja y el detalle se desplazan por separado y la barra de acciones queda a la vista. */
+  .c-columnas { flex: 0 0 auto; }
+}

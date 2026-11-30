@@ -375,9 +375,9 @@ export function RecatalogarMalUso({ r, ocupado, hacer }: { r: Reporte; ocupado: 
  * por prioridad, el pendiente más antiguo con su semáforo y el botón para iniciar un reporte), para que
  * ningún tamaño de pantalla muestre un área vacía. Cada conteo aplica su filtro.
  */
-export function ResumenBandeja({ reportes, contadores, ahora, umbrales, alFiltrar, alAbrir, alIniciar }: {
+export function ResumenBandeja({ reportes, contadores, ahora, umbrales, alFiltrar, alAbrir }: {
   reportes: Reporte[]; contadores: Contadores; ahora: number; umbrales: UmbralesSemaforo;
-  alFiltrar: (f: FiltroVista) => void; alAbrir: (folio: string) => void; alIniciar: () => void;
+  alFiltrar: (f: FiltroVista) => void; alAbrir: (folio: string) => void; alIniciar?: () => void;
 }) {
   const activos = reportes.filter((r) => grupoEstado(r.estado) !== 'atendidos');
   const porPrioridad: Record<string, number> = { alta: 0, media: 0, baja: 0 };
@@ -391,10 +391,8 @@ export function ResumenBandeja({ reportes, contadores, ahora, umbrales, alFiltra
   );
   return (
     <section className="c-detalle c-resumen" aria-label="Resumen de la bandeja" data-testid="resumen-bandeja">
-      <div className="c-fila">
-        <h2>Resumen de la bandeja</h2>
-        <button type="button" className="c-boton" onClick={alIniciar} data-testid="resumen-iniciar">Iniciar nuevo reporte</button>
-      </div>
+      {/* «Iniciar nuevo reporte» vive solo en la barra fija de la bandeja: una acción principal por vista. */}
+      <h2>Resumen de la bandeja</h2>
       <p className="suave c-pequeno">Elige un reporte de la lista para ver el cuestionario de la despachadora virtual y despachar. Toca un conteo para filtrar la bandeja.</p>
       <div className="c-tarjeta">
         <h3>Por estado</h3>

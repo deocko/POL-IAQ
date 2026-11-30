@@ -242,9 +242,14 @@ function Mesa({ token, yo: yoInicial, alSalir }: { token: string; yo: Yo; alSali
     return () => o.disconnect();
   }, [vista]);
   // En móvil el detalle se abre como vista completa: se empieza desde arriba.
+  const columnas = useRef<HTMLDivElement>(null);
   const abrir = (folio: string | null, conAlta = false) => {
     setSel(folio); setAlta(conAlta);
-    if (typeof window !== 'undefined' && window.matchMedia('(max-width: 767.98px)').matches) window.scrollTo({ top: 0 });
+    if (typeof window === 'undefined') return;
+    if (window.matchMedia('(max-width: 767.98px)').matches) { window.scrollTo({ top: 0 }); return; }
+    // Tablet y escritorio: las columnas quedan completas a la vista, con la barra de acciones del folio abajo.
+    const c = columnas.current;
+    if (c) window.scrollTo({ top: Math.max(0, c.getBoundingClientRect().top + window.scrollY - (cabecera.current?.offsetHeight ?? 0) - (barra.current?.offsetHeight ?? 0)) });
   };
   const filtrosActivos = cuantosFiltros(filtro);
 
@@ -327,7 +332,7 @@ function Mesa({ token, yo: yoInicial, alSalir }: { token: string; yo: Yo; alSali
           </div>
         </div>
       )}
-      {vista === 'bandeja' && <div className={`c-columnas ${actual || alta ? 'con-detalle' : ''}`}>
+      {vista === 'bandeja' && <div className={`c-columnas ${actual || alta ? 'con-detalle' : ''}`} ref={columnas}>
         <section className="c-bandeja" aria-label="Bandeja de reportes">
           {!cargado && !aviso && <div aria-busy="true">{[0, 1, 2].map((i) => <div key={i} className="esqueleto c-esq-item" />)}<span className="solo-lector">Cargando reportes…</span></div>}
           {cargado && !lista.length && (
@@ -341,21 +346,19 @@ function Mesa({ token, yo: yoInicial, alSalir }: { token: string; yo: Yo; alSali
           {lista.map((r) => (
             <button key={r.folio} className={`c-item p-${r.prioridad} ${sel === r.folio ? 'sel' : ''} ${esFinal(r.estado) ? 'final' : ''}`} onClick={() => abrir(r.folio)} data-folio={r.folio}>
               <div className="c-fila">
-                <span className="c-linea"><PuntoPrioridad p={r.prioridad} cnie={r.cnie?.prioridad} /><strong>{r.incidente}</strong></span>
+                <span className="c-linea c-item-titulo"><PuntoPrioridad p={r.prioridad} cnie={r.cnie?.prioridad} /><strong>{r.incidente}</strong></span>
                 <Semaforo s={semaforoReporte(r, ahora, umbrales)} />
               </div>
+              {/* Una línea de estado: el estado y solo lo que pide atención (911, mal uso, asistencia directa, queja). */}
               <div className="c-etiquetas">
+                <span className={`c-chip e-${r.estado}`}>{ESTADO[r.estado]}</span>
                 {r.origen === '911' && <span className="c-chip c-chip-911" data-testid="origen-911">{textoOrigen(r)}</span>}
                 {esMalUso(r.cnie?.tipo.codigo) && <span className="c-chip c-chip-alerta">Mal uso</span>}
                 {r.asistenciaDirecta && <span className="c-chip c-chip-alerta">Asistencia directa</span>}
-                <span className={`c-chip e-${r.estado}`}>{ESTADO[r.estado]}</span>
-                <span className="c-chip" title="La que usa POL-IAQ para despachar, según las respuestas">{`Prioridad operativa: ${r.prioridad}`}</span>
-                <span className={`c-chip ${r.cnie?.incidente ? '' : 'c-chip-aviso'}`} title="Código y prioridad oficial del CNIE V 3.0">{r.cnie ? `CNIE ${r.cnie.incidente?.codigo ?? r.cnie.subtipo.codigo}${r.cnie.prioridad ? ` · oficial ${r.cnie.prioridad}` : ''}` : 'Sin código CNIE'}</span>
-                {!r.operable && <span className="c-chip">Solo lectura</span>}
-                {r.automatico && <span className="c-chip c-chip-neutro">Demo automática</span>}
                 {r.opinion?.queja && <span className="c-chip c-chip-alerta">Queja</span>}
+                {r.cnie ? <span className="c-item-cnie" title="Código y prioridad oficial del CNIE V 3.0">{`CNIE ${r.cnie.incidente?.codigo ?? r.cnie.subtipo.codigo}${r.cnie.prioridad ? ` · oficial ${r.cnie.prioridad}` : ''}`}</span> : <span className="c-chip c-chip-aviso">Sin código CNIE</span>}
               </div>
-              <div className="suave c-pequeno">{`${r.folio} · ${nombreCad(r.cadId)}${r.municipioClave ? ` · ${municipioPorClave(r.municipioClave)?.nombre ?? r.municipioClave}` : ''} · hace ${hace(r.creadoEn, ahora)}`}</div>
+              <div className="suave c-pequeno">{`${r.folio} · ${nombreCad(r.cadId)}${r.municipioClave ? ` · ${municipioPorClave(r.municipioClave)?.nombre ?? r.municipioClave}` : ''} · hace ${hace(r.creadoEn, ahora)}${r.operable ? '' : ' · solo lectura'}${r.automatico ? ' · demo automática' : ''}`}</div>
               {r.ruta?.canal === '089' ? <div className="c-pequeno c-respaldo">{TEXTO_ANONIMA_089}</div> : r.respaldo && <div className="c-pequeno c-respaldo">{r.respaldo}</div>}
               {r.escalaAlC5En && <Cuenta hasta={r.escalaAlC5En} ahora={ahora} />}
             </button>
@@ -375,7 +378,7 @@ function Mesa({ token, yo: yoInicial, alSalir }: { token: string; yo: Yo; alSali
             municipios={municipiosOperador} alGuardarColonia={guardarColonia} />
         ) : (
           <ResumenBandeja reportes={todosLosReportes} contadores={contadores} ahora={ahora} umbrales={umbrales}
-            alFiltrar={(f) => setFiltro(f)} alAbrir={(f) => abrir(f)} alIniciar={() => abrir(null, true)} />
+            alFiltrar={(f) => setFiltro(f)} alAbrir={(f) => abrir(f)} />
         )}
       </div>}
     </div>
@@ -387,6 +390,18 @@ function Cuenta({ hasta, ahora }: { hasta: string; ahora: number }) {
   return <div className="c-cuenta">{s > 0 ? `Sin acuse: se escala al ${NOMBRE_RESPALDO_ESTATAL} en ${s} s` : `Escalando al ${NOMBRE_RESPALDO_ESTATAL}…`}</div>;
 }
 
+/** Secciones del detalle del folio, en orden. */
+const SECCIONES = [
+  ['resumen', 'Resumen'], ['ubicacion', 'Ubicación'], ['tiempos', 'Tiempos'], ['unidad', 'Unidad'],
+  ['evidencia', 'Evidencia'], ['mensajes', 'Mensajes'], ['historial', 'Historial'],
+] as const;
+type Panel = 'asignar' | 'transferir' | 'cerrar' | 'recatalogar';
+
+/**
+ * Detalle del folio. Siete secciones fijas (Resumen, Ubicación, Tiempos, Unidad, Evidencia, Mensajes,
+ * Historial) con un índice arriba, y una barra de acciones fija abajo: el siguiente paso como acción
+ * principal y, agrupadas, Asignar, Transferir, Cerrar y Recatalogar (cada una abre su panel).
+ */
 function Detalle({
   r, ahora, unidades, yo, nombreCad, actuar, alCerrar, municipios, alGuardarColonia,
 }: {
@@ -399,8 +414,10 @@ function Detalle({
   const [texto, setTexto] = useState('');
   const [destino, setDestino] = useState('');
   const [motivo, setMotivo] = useState('');
+  const [panel, setPanel] = useState<Panel | null>(null);
+  const raiz = useRef<HTMLElement>(null);
 
-  // El C5 puede mandar unidades de cualquier CAD (coordina a todo el estado).
+  // El CQ CIAS puede mandar unidades de cualquier CAD (coordina a todo el estado).
   const delCad = unidades.filter((u) => puedeDespachar(r.cadId, u.cadId));
   const principal = r.canalizacion.corporaciones[0];
   // Llegada estimada por calles desde el GPS de cada unidad (el API usa ruta real si tiene servicio de rutas).
@@ -414,219 +431,298 @@ function Detalle({
 
   async function hacer(a: Accion, despues?: () => void) {
     setOcupado(true);
-    if (await actuar(a)) despues?.();
+    if (await actuar(a)) { despues?.(); setPanel(null); }
     setOcupado(false);
   }
 
   const puede = (e: Reporte['estado']) => r.transiciones.includes(e);
   const recibir = r.estado === 'recibido' || r.estado === 'transferido';
   // Se puede (re)asignar mientras la unidad no ha salido.
-  const puedeAsignar = puede('asignado') || r.estado === 'asignado';
+  const puedeAsignar = !recibir && (puede('asignado') || r.estado === 'asignado');
+  const puedeCerrar = puede('cerrado') || puede('improcedente');
   const final = esFinal(r.estado);
+  const opera = r.operable;
   const mapa = `https://www.openstreetmap.org/?mlat=${r.ubicacion.lat}&mlon=${r.ubicacion.lng}#map=18/${r.ubicacion.lat}/${r.ubicacion.lng}`;
   const unidadMapa = r.unidad?.lat != null && r.unidad.lng != null
     ? { id: r.unidad.unidadId, etiqueta: r.unidad.etiqueta, lat: r.unidad.lat, lng: r.unidad.lng, rumbo: r.unidad.rumbo }
     : null;
   const otras = final ? [] : delCad.filter((u) => u.posicion && u.unidadId !== r.unidad?.unidadId).map((u) => ({ id: u.unidadId, etiqueta: u.etiqueta, lat: u.posicion!.lat, lng: u.posicion!.lng, ocupada: !!u.ocupadaEn }));
 
+  // Siguiente paso del folio: la única acción principal de la vista.
+  const siguiente: { texto: string; accion: Accion } | null = !opera || final ? null
+    : recibir ? { texto: 'Recibir reporte', accion: { accion: 'recibir' } }
+    : puedeAsignar && !r.unidad && sugerida ? { texto: `Asignar ${sugerida.u.etiqueta}`, accion: { accion: 'asignar_cercana' } }
+    : puede('en_camino') && r.unidad ? { texto: 'Unidad en camino', accion: { accion: 'estado', estado: 'en_camino' } }
+    : puede('en_sitio') ? { texto: 'Unidad en sitio', accion: { accion: 'estado', estado: 'en_sitio' } }
+    : puede('cerrado') ? { texto: 'Cerrar como atendido', accion: { accion: 'estado', estado: 'cerrado', nota: 'Atendido por el operador' } }
+    : null;
+  const ir = (id: string) => raiz.current?.querySelector(`#sec-${id}`)?.scrollIntoView({ block: 'start', behavior: 'smooth' });
+  const alternar = (p: Panel) => setPanel((x) => (x === p ? null : p));
+  const etaFuera = r.unidad?.etaMinutos != null && !final && r.estado !== 'en_sitio'
+    && etaSuperaMeta(Math.ceil((r.tiempos.llegada.segundos ?? 0) / 60) + r.unidad.etaMinutos, r.tiempos.llegada.metaSegundos);
+
   return (
-    <section className="c-detalle" aria-label={`Reporte ${r.folio}`}>
-      <div className="c-fila">
-        <button className="c-boton-sec c-volver" onClick={alCerrar} data-testid="atras">← Atrás</button>
-        <span className="suave c-pequeno">{`Actualizado ${hora(r.actualizadoEn)}`}</span>
-      </div>
-      <div className={`c-tarjeta c-titulo p-${r.prioridad}`}>
+    <section className="c-detalle c-folio" aria-label={`Reporte ${r.folio}`} ref={raiz} onKeyDown={(e) => { if (e.key === 'Escape') setPanel(null); }}>
+      <div className="c-folio-arriba">
         <div className="c-fila">
-          <h2>{r.incidente}</h2>
-          <span className={`c-chip e-${r.estado}`}>{ESTADO[r.estado]}</span>
+          <button className="c-boton-sec c-volver" onClick={alCerrar} data-testid="atras">← Atrás</button>
+          <span className="suave c-pequeno">{`Actualizado ${hora(r.actualizadoEn)}`}</span>
         </div>
-        <div className="suave">{`${r.folio}${r.folioCad && r.folioCad !== r.folio ? ` · CAD ${r.folioCad}` : ''} · ${nombreCad(r.cadId)} · hace ${hace(r.creadoEn, ahora)}`}</div>
-        <div className="c-etiquetas">
-          {r.asistenciaDirecta && <span className="c-chip c-chip-alerta">Botón de asistencia directa</span>}
-          {r.escenarioId && <span className="c-chip">Acceso rápido de lugar guardado</span>}
-          <span className="c-chip" data-testid="municipio-clave" title="Clave INEGI del municipio donde ocurre">{r.municipioClave ? `Municipio ${r.municipioClave} · ${municipioPorClave(r.municipioClave)?.nombre ?? ''}` : 'Fuera de Querétaro'}</span>
-          <span className="c-chip" data-testid="prioridad-operativa">{`Prioridad operativa (respuesta): ${r.prioridad}`}</span>
-          {r.ruta?.canal === '089' && <span className="c-chip c-chip-aviso" data-testid="canal">{TEXTO_ANONIMA_089}</span>}
-          <span className={`c-chip ${r.origen === '911' ? 'c-chip-911' : ''}`} data-testid="origen-detalle">{`Origen: ${textoOrigen(r)}`}</span>
-          {r.automatico && <span className="c-chip c-chip-neutro">Demo automática</span>}
-        </div>
-        {r.respaldo && <p className="c-respaldo" data-testid="respaldo">{r.respaldo}</p>}
-        {r.ruta && r.ruta.cadOrigen !== r.cadId && <p className="suave c-pequeno" data-testid="cad-origen">{`Se creó para ${nombreCad(r.ruta.cadOrigen)}; hoy lo atiende ${nombreCad(r.cadId)}.`}</p>}
-        {r.cerradoPorDemo && <p className="c-nota c-pequeno">Lo cerró la demo automática para acelerar el recorrido. En el servicio real, el reporte lo cierra el operador con “Cerrar como atendido”.</p>}
-        {r.escalaAlC5En && <Cuenta hasta={r.escalaAlC5En} ahora={ahora} />}
+        <nav className="c-secciones" aria-label="Secciones del folio">
+          {SECCIONES.map(([id, t]) => <button key={id} type="button" onClick={() => ir(id)}>{t}</button>)}
+        </nav>
       </div>
 
-      <ClasificacionCnie r={r} ocupado={ocupado} hacer={hacer} />
-      <RecatalogarMalUso r={r} ocupado={ocupado} hacer={hacer} />
-
-      {r.canalizacion.alertas.length > 0 && (
-        <div className="c-alertas">{r.canalizacion.alertas.map((a) => <span key={a} className="c-chip c-chip-alerta">{a}</span>)}</div>
-      )}
-
-      <div className="c-rejilla">
-        <div className="c-tarjeta">
-          <h3>Canalización sugerida</h3>
-          <ol className="c-lista">{r.canalizacion.corporaciones.map((c, i) => <li key={c}>{`${CORPORACION[c] ?? c} ${i === 0 ? '(principal)' : '(apoyo)'}`}</li>)}</ol>
+      {/* ── Resumen ── */}
+      <section id="sec-resumen" className="c-seccion" aria-labelledby="t-resumen">
+        <h3 id="t-resumen" className="solo-lector">Resumen</h3>
+        <div className={`c-tarjeta c-titulo p-${r.prioridad}`}>
+          <div className="c-fila">
+            <div className="c-linea"><PuntoPrioridad p={r.prioridad} cnie={r.cnie?.prioridad} /><h2>{r.incidente}</h2></div>
+            <span className={`c-chip e-${r.estado}`}>{ESTADO[r.estado]}</span>
+          </div>
+          <div className="c-folio-id">{`${r.folio}${r.folioCad && r.folioCad !== r.folio ? ` · CAD ${r.folioCad}` : ''}`}</div>
+          <div className="suave c-linea c-pequeno">
+            <span>{`${nombreCad(r.cadId)} · hace ${hace(r.creadoEn, ahora)}`}</span>
+            <span data-testid="municipio-clave" title="Clave INEGI del municipio donde ocurre">{r.municipioClave ? `· Municipio ${r.municipioClave} · ${municipioPorClave(r.municipioClave)?.nombre ?? ''}` : '· Fuera de Querétaro'}</span>
+            <span data-testid="origen-detalle">{`· Origen: ${textoOrigen(r)}`}</span>
+          </div>
+          {(r.asistenciaDirecta || r.escenarioId || r.ruta?.canal === '089' || r.automatico || r.canalizacion.alertas.length > 0) && (
+            <div className="c-etiquetas">
+              {r.asistenciaDirecta && <span className="c-chip c-chip-alerta">Botón de asistencia directa</span>}
+              {r.ruta?.canal === '089' && <span className="c-chip c-chip-aviso" data-testid="canal">{TEXTO_ANONIMA_089}</span>}
+              {r.canalizacion.alertas.map((a) => <span key={a} className="c-chip c-chip-alerta">{a}</span>)}
+              {r.escenarioId && <span className="c-chip">Acceso rápido de lugar guardado</span>}
+              {r.automatico && <span className="c-chip c-chip-neutro">Demo automática</span>}
+            </div>
+          )}
+          {r.respaldo && <p className="c-respaldo" data-testid="respaldo">{r.respaldo}</p>}
+          {r.ruta && r.ruta.cadOrigen !== r.cadId && <p className="suave c-pequeno" data-testid="cad-origen">{`Se creó para ${nombreCad(r.ruta.cadOrigen)}; hoy lo atiende ${nombreCad(r.cadId)}.`}</p>}
+          {r.cerradoPorDemo && <p className="c-nota c-pequeno">Lo cerró la demo automática para acelerar el recorrido. En el servicio real, el reporte lo cierra el operador con “Cerrar como atendido”.</p>}
+          {r.escalaAlC5En && <Cuenta hasta={r.escalaAlC5En} ahora={ahora} />}
         </div>
-        <div className="c-tarjeta">
-          <h3>Reportante</h3>
-          {r.reportante ? (
+
+        <div className="c-tarjeta c-datos">
+          <ClasificacionCnie r={r} alCorregir={opera ? () => setPanel('recatalogar') : undefined} />
+          <div className="c-datos-rejilla">
+            <div>
+              <h4>Reportante</h4>
+              {r.reportante ? (
+                <>
+                  <div className="c-linea"><span>{r.reportante.identidad === 'anonimo' ? TEXTO_ANONIMA_089 : r.reportante.nombre}</span>{r.reportante.identidad && r.reportante.identidad !== 'completa' && <span className="c-chip">{IDENTIDAD[r.reportante.identidad]}</span>}</div>
+                  {r.reportante.identidad === 'completa' || !r.reportante.identidad
+                    ? <a href={`tel:${r.reportante.telefono}`}>{r.reportante.telefono}</a>
+                    : <div className="suave c-pequeno" data-testid="telefono-oculto">{`${r.reportante.telefono ? `Teléfono oculto, termina en ${r.reportante.telefono.slice(-4)}` : 'Sin teléfono'}. Contesta por el chat del folio.`}</div>}
+                  <div className="suave c-pequeno">{`Confiabilidad ${Math.round(r.reportante.confiabilidad * 100)}%`}</div>
+                </>
+              ) : <div className="suave">No disponible</div>}
+            </div>
+            <div>
+              <h4>Canalización sugerida</h4>
+              <ol className="c-lista">{r.canalizacion.corporaciones.map((c, i) => <li key={c}>{`${CORPORACION[c] ?? c} ${i === 0 ? '(principal)' : '(apoyo)'}`}</li>)}</ol>
+            </div>
+          </div>
+        </div>
+
+        <details className="c-tarjeta c-plegable" open={r.cuestionario.pendientes.length > 0 || !!r.descripcion}>
+          <summary>{`Cuestionario de la despachadora virtual${r.cuestionario.pendientes.length ? ` · faltan ${r.cuestionario.pendientes.length}` : ''}`}</summary>
+          {r.descripcion && <p><strong>Relato:</strong> {r.descripcion}</p>}
+          <pre className="c-transcripcion">{sinCabecera(r.cuestionario.transcripcion) || 'Sin respuestas todavía.'}</pre>
+          {r.cuestionario.pendientes.length > 0 && (
             <>
-              <div className="c-linea"><span>{r.reportante.identidad === 'anonimo' ? TEXTO_ANONIMA_089 : r.reportante.nombre}</span>{r.reportante.identidad && r.reportante.identidad !== 'completa' && <span className="c-chip">{IDENTIDAD[r.reportante.identidad]}</span>}</div>
-              {r.reportante.identidad === 'completa' || !r.reportante.identidad
-                ? <a href={`tel:${r.reportante.telefono}`}>{r.reportante.telefono}</a>
-                : <div className="suave c-pequeno" data-testid="telefono-oculto">{`${r.reportante.telefono ? `Teléfono oculto, termina en ${r.reportante.telefono.slice(-4)}` : 'Sin teléfono'}. Contesta por el chat del folio.`}</div>}
-              <div className="suave c-pequeno">{`Confiabilidad ${Math.round(r.reportante.confiabilidad * 100)}%`}</div>
+              <h4>Faltan por preguntar</h4>
+              <ul className="c-lista">{r.cuestionario.pendientes.map((p) => <li key={p}>{p}</li>)}</ul>
             </>
-          ) : <div className="suave">No disponible</div>}
-        </div>
+          )}
+          {r.recomendaciones.length > 0 && (
+            <>
+              <h4>Indicaciones que recibió el ciudadano</h4>
+              <ul className="c-lista">{r.recomendaciones.map((p) => <li key={p}>{p}</li>)}</ul>
+            </>
+          )}
+        </details>
+
+        {r.opinion && (
+          <div className={`c-tarjeta ${r.opinion.queja ? 'c-queja' : ''}`}>
+            <h4>{r.opinion.queja ? 'Queja del ciudadano' : 'Calificación del ciudadano'}</h4>
+            <div className="c-linea"><span aria-label={`${r.opinion.calificacion} de 5`}>{'★'.repeat(r.opinion.calificacion) + '☆'.repeat(5 - r.opinion.calificacion)}</span><span>{`· ${LLEGO[r.opinion.llegoUnidad]}`}</span></div>
+            {r.opinion.comentario && <p className="c-cita">“{r.opinion.comentario}”</p>}
+            <div className="suave c-pequeno">{hora(r.opinion.en)}</div>
+          </div>
+        )}
+      </section>
+
+      {/* ── Ubicación ── */}
+      <section id="sec-ubicacion" className="c-seccion" aria-labelledby="t-ubicacion">
+        <h3 id="t-ubicacion" className="c-seccion-titulo">Ubicación</h3>
         <div className="c-tarjeta">
-          <h3>Ubicación</h3>
           {r.ubicacion.referencia && <div>{r.ubicacion.referencia}</div>}
           <ColoniaDelFolio r={r} municipios={municipios} ocupado={ocupado} alGuardar={async (e, m) => { setOcupado(true); try { return await alGuardarColonia(e, m); } finally { setOcupado(false); } }} />
-          <div className="suave c-pequeno">{r.ubicacion.lat.toFixed(5)}, {r.ubicacion.lng.toFixed(5)}{r.ubicacion.precisionMetros ? ` · ±${Math.round(r.ubicacion.precisionMetros)} m` : ''}</div>
-          <a href={mapa} target="_blank" rel="noreferrer">Abrir en OpenStreetMap</a>
-        </div>
-      </div>
-
-      <div className="c-tarjeta">
-        <div className="c-fila">
-          <h3>Mapa en vivo</h3>
-          {r.unidad && <span className="suave c-pequeno">{`${r.unidad.etiqueta}${r.unidad.distanciaMetros != null && r.unidad.distanciaMetros > 0 ? ` a ${distanciaTexto(r.unidad.distanciaMetros)}` : ''}${r.unidad.etaMinutos ? ` · llega en ~${r.unidad.etaMinutos} min` : r.estado === 'en_sitio' ? ' · en el lugar' : ''}`}</span>}
-        </div>
-        {r.unidad?.etaMinutos != null && !final && r.estado !== 'en_sitio' && etaSuperaMeta(Math.ceil((r.tiempos.llegada.segundos ?? 0) / 60) + r.unidad.etaMinutos, r.tiempos.llegada.metaSegundos) && (
-          <p className="c-aviso-meta" role="alert" data-testid="eta-meta">{`La llegada estimada (~${r.unidad.etaMinutos} min más) supera la meta de llegada (${Math.round(r.tiempos.llegada.metaSegundos / 60)} min). Busca una unidad más cercana o pide apoyo a otra corporación.`}</p>
-        )}
-        <Mapa reporte={r.ubicacion} unidad={unidadMapa} unidades={otras} alto={240} titulo={`Mapa del reporte ${r.folio}${r.unidad ? ` con ${r.unidad.etiqueta}` : ''}`} />
-        {!final && <p className="suave c-pequeno c-leyenda c-linea"><span><span className="c-punto-l asignada" />{'asignada'}</span><span><span className="c-punto-l libre" />{'libre'}</span><span><span className="c-punto-l ocupada" />{'ocupada'}</span></p>}
-      </div>
-
-      <Tiempos t={r.tiempos} />
-
-      {r.operable && !final && (
-        <div className="c-tarjeta c-acciones">
-          <h3>Despacho</h3>
-          {r.automatico && <p className="c-nota c-pequeno">La demo automática está llevando este reporte. Si haces cualquier acción, tomas el control y la demo deja de avanzarlo sola.</p>}
-          {recibir && (
-            <>
-              <button className="c-boton c-grande c-ancho" disabled={ocupado} onClick={() => hacer({ accion: 'recibir' })}>Recibir reporte</button>
-              <p className="suave c-pequeno">Al recibirlo, el sistema asigna solo la unidad libre más cercana por ruta.</p>
-            </>
-          )}
-          {!recibir && puedeAsignar && !r.unidad && (
-            <>
-              <p className="c-nota c-pequeno">No había una unidad libre cuando se recibió. Asígnala en cuanto se libere una.</p>
-              {sugerida && (
-                <button className="c-boton c-grande c-ancho" disabled={ocupado} onClick={() => hacer({ accion: 'asignar_cercana' })}>
-                  {`Asignar la más cercana: ${sugerida.u.etiqueta} · ${distanciaTexto(sugerida.ruta!.metros)} · ~${Math.max(1, Math.ceil(sugerida.ruta!.segundos / 60))} min`}
-                </button>
-              )}
-            </>
-          )}
-          {!recibir && puedeAsignar && (
-            <details className="c-reasignar" open={!r.unidad}>
-              <summary>{r.unidad ? 'Reasignar unidad' : 'Elegir otra unidad'}</summary>
-              {r.unidad && <p className="suave c-pequeno">La unidad se asignó sola por cercanía. Cambia de unidad solo si hace falta (por ejemplo, si la asignada no puede ir).</p>}
-              <div className="c-form">
-                <select value={unidadId} onChange={(e) => setUnidadId(e.target.value)} aria-label={r.unidad ? 'Reasignar a otra unidad' : 'Elegir otra unidad'}>
-                  <option value="">Elige una unidad…</option>
-                  {opciones.map(({ u, ruta }) => (
-                    <option key={u.unidadId} value={u.unidadId} disabled={!!u.ocupadaEn}>
-                      {`${u.etiqueta} · ${CORPORACION[u.corporacion] ?? u.corporacion}${ruta ? ` · ${distanciaTexto(ruta.metros)} · ~${Math.max(1, Math.ceil(ruta.segundos / 60))} min` : ' · sin GPS'}${u.ocupadaEn ? ` (ocupada en ${u.ocupadaEn})` : ''}`}
-                    </option>
-                  ))}
-                </select>
-                <button className="c-boton" disabled={ocupado || !unidadId} onClick={() => hacer({ accion: 'asignar', unidadId }, () => setUnidadId(''))}>{r.unidad ? 'Reasignar' : 'Asignar'}</button>
-              </div>
-              <p className="suave c-pequeno">El tiempo de llegada se calcula por ruta desde el GPS de la unidad; no se escribe a mano.</p>
-            </details>
-          )}
-          <div className="c-botones">
-            {!recibir && puede('en_camino') && <button className="c-boton-sec" disabled={ocupado} onClick={() => hacer({ accion: 'estado', estado: 'en_camino' })}>En camino</button>}
-            {!recibir && puede('en_sitio') && <button className="c-boton-sec" disabled={ocupado} onClick={() => hacer({ accion: 'estado', estado: 'en_sitio' })}>Unidad en sitio</button>}
-            {puede('cerrado') && <button className={r.estado === 'en_sitio' ? 'c-boton' : 'c-boton-sec'} disabled={ocupado} onClick={() => hacer({ accion: 'estado', estado: 'cerrado', nota: 'Atendido por el operador' })}>Cerrar como atendido</button>}
-            {puede('improcedente') && <button className="c-boton-sec c-peligro" disabled={ocupado} onClick={() => hacer({ accion: 'estado', estado: 'improcedente' })}>Improcedente</button>}
+          <div className="c-linea c-pequeno">
+            <span className="suave">{`${r.ubicacion.lat.toFixed(5)}, ${r.ubicacion.lng.toFixed(5)}${r.ubicacion.precisionMetros ? ` · ±${Math.round(r.ubicacion.precisionMetros)} m` : ''}`}</span>
+            <a href={mapa} target="_blank" rel="noreferrer">Abrir en OpenStreetMap</a>
           </div>
-          {puede('transferido') && (
-            <div className="c-form">
-              <select value={destino} onChange={(e) => setDestino(e.target.value)} aria-label="CAD destino">
-                <option value="">Transferir a…</option>
-                {yo.cads.filter((c) => c.id !== r.cadId && c.conectado).map((c) => <option key={c.id} value={c.id}>{c.nombre}</option>)}
-              </select>
-              <input placeholder="Motivo (opcional)" value={motivo} onChange={(e) => setMotivo(e.target.value)} maxLength={500} />
-              <button className="c-boton-sec" disabled={ocupado || !destino} onClick={() => hacer({ accion: 'transferir', cadDestinoId: destino, ...(motivo && { motivo }) })}>Transferir</button>
+          <Mapa reporte={r.ubicacion} unidad={unidadMapa} unidades={otras} alto={240} titulo={`Mapa del reporte ${r.folio}${r.unidad ? ` con ${r.unidad.etiqueta}` : ''}`} />
+          {!final && <p className="suave c-pequeno c-leyenda c-linea"><span><span className="c-punto-l asignada" />{'asignada'}</span><span><span className="c-punto-l libre" />{'libre'}</span><span><span className="c-punto-l ocupada" />{'ocupada'}</span></p>}
+        </div>
+      </section>
+
+      {/* ── Tiempos ── */}
+      <section id="sec-tiempos" className="c-seccion" aria-labelledby="t-tiempos">
+        <h3 id="t-tiempos" className="c-seccion-titulo">Tiempos</h3>
+        <div className="c-tarjeta"><Tiempos t={r.tiempos} /></div>
+      </section>
+
+      {/* ── Unidad ── */}
+      <section id="sec-unidad" className="c-seccion" aria-labelledby="t-unidad">
+        <h3 id="t-unidad" className="c-seccion-titulo">Unidad</h3>
+        <div className="c-tarjeta">
+          {r.unidad ? (
+            <div className="c-linea">
+              <strong>{r.unidad.etiqueta}</strong>
+              <span className="suave">{`${CORPORACION[r.unidad.corporacion] ?? r.unidad.corporacion}${r.unidad.distanciaMetros != null && r.unidad.distanciaMetros > 0 ? ` · a ${distanciaTexto(r.unidad.distanciaMetros)}` : ''}${r.unidad.etaMinutos ? ` · llega en ~${r.unidad.etaMinutos} min` : r.estado === 'en_sitio' ? ' · en el lugar' : ''}`}</span>
+            </div>
+          ) : <p className="suave">{recibir ? 'Recibe el reporte: el sistema asigna solo la unidad libre más cercana por ruta.' : final ? 'Sin unidad.' : 'Sin unidad asignada todavía.'}</p>}
+          {etaFuera && (
+            <p className="c-aviso-meta" role="alert" data-testid="eta-meta">{`La llegada estimada (~${r.unidad!.etaMinutos} min más) supera la meta de llegada (${Math.round(r.tiempos.llegada.metaSegundos / 60)} min). Busca una unidad más cercana o pide apoyo a otra corporación.`}</p>
+          )}
+          {opera && !final && !recibir && (puede('en_camino') || puede('en_sitio')) && (
+            <div className="c-botones">
+              {puede('en_camino') && <button className="c-boton-sec" disabled={ocupado} onClick={() => hacer({ accion: 'estado', estado: 'en_camino' })}>En camino</button>}
+              {puede('en_sitio') && <button className="c-boton-sec" disabled={ocupado} onClick={() => hacer({ accion: 'estado', estado: 'en_sitio' })}>Unidad en sitio</button>}
             </div>
           )}
+          {r.automatico && opera && !final && <p className="c-nota c-pequeno">La demo automática está llevando este reporte. Si haces cualquier acción, tomas el control y la demo deja de avanzarlo sola.</p>}
         </div>
-      )}
-      {!r.operable && !final && <p className="c-nota">Este CAD despacha en su propio sistema. Aquí ves el reporte en tiempo real, pero las acciones se hacen en el CAD.</p>}
+      </section>
 
-      <div className="c-tarjeta">
-        <div className="c-fila">
-          <h3>Cuestionario de la despachadora virtual</h3>
-        </div>
-        {r.descripcion && <p><strong>Relato:</strong> {r.descripcion}</p>}
-        <pre className="c-transcripcion">{sinCabecera(r.cuestionario.transcripcion) || 'Sin respuestas todavía.'}</pre>
-        {r.cuestionario.pendientes.length > 0 && (
-          <>
-            <h4>Faltan por preguntar</h4>
-            <ul className="c-lista">{r.cuestionario.pendientes.map((p) => <li key={p}>{p}</li>)}</ul>
-          </>
-        )}
-        {r.recomendaciones.length > 0 && (
-          <>
-            <h4>Indicaciones que recibió el ciudadano</h4>
-            <ul className="c-lista">{r.recomendaciones.map((p) => <li key={p}>{p}</li>)}</ul>
-          </>
-        )}
-      </div>
-
-      {r.opinion && (
-        <div className={`c-tarjeta ${r.opinion.queja ? 'c-queja' : ''}`}>
-          <h3>{r.opinion.queja ? 'Queja del ciudadano' : 'Calificación del ciudadano'}</h3>
-          <div className="c-linea"><span aria-label={`${r.opinion.calificacion} de 5`}>{'★'.repeat(r.opinion.calificacion) + '☆'.repeat(5 - r.opinion.calificacion)}</span><span>{`· ${LLEGO[r.opinion.llegoUnidad]}`}</span></div>
-          {r.opinion.comentario && <p className="c-cita">“{r.opinion.comentario}”</p>}
-          <div className="suave c-pequeno">{hora(r.opinion.en)}</div>
-        </div>
-      )}
-
-      {r.evidencias.length > 0 && (
+      {/* ── Evidencia ── */}
+      <section id="sec-evidencia" className="c-seccion" aria-labelledby="t-evidencia">
+        <h3 id="t-evidencia" className="c-seccion-titulo">{`Evidencia${r.evidencias.length ? ` (${r.evidencias.length})` : ''}`}</h3>
         <div className="c-tarjeta">
-          <h3>Evidencia</h3>
-          <ul className="c-evidencias">
-            {r.evidencias.map((e) => (
-              <li key={e.id}>
-                {e.url.startsWith('data:image/') ? <a href={e.url} target="_blank" rel="noreferrer"><img src={e.url} alt={`Foto del reporte ${r.folio}`} /></a> : <a href={e.url} target="_blank" rel="noreferrer">{e.tipo}</a>}
-                <span className="c-pequeno c-linea"><span className="suave">Huella SHA-256</span><code className="c-hash" data-testid="hash-consola">{e.sha256}</code>{e.expiraEn ? <span className="suave">{`· enlace vence ${hora(e.expiraEn)}`}</span> : null}</span>
-              </li>
+          {!r.evidencias.length && <p className="suave">Sin fotos, videos ni audios.</p>}
+          {r.evidencias.length > 0 && (
+            <ul className="c-evidencias">
+              {r.evidencias.map((e) => (
+                <li key={e.id}>
+                  {e.url.startsWith('data:image/') ? <a href={e.url} target="_blank" rel="noreferrer"><img src={e.url} alt={`Foto del reporte ${r.folio}`} /></a> : <a href={e.url} target="_blank" rel="noreferrer">{e.tipo}</a>}
+                  <span className="c-pequeno c-linea"><span className="suave">Huella SHA-256</span><code className="c-hash" data-testid="hash-consola">{e.sha256}</code>{e.expiraEn ? <span className="suave">{`· enlace vence ${hora(e.expiraEn)}`}</span> : null}</span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      </section>
+
+      {/* ── Mensajes ── */}
+      <section id="sec-mensajes" className="c-seccion" aria-labelledby="t-mensajes">
+        <h3 id="t-mensajes" className="c-seccion-titulo">Mensajes</h3>
+        <div className="c-tarjeta">
+          <div className="c-chat">
+            {!r.mensajes.length && <div className="suave">Sin mensajes.</div>}
+            {r.mensajes.map((m) => (
+              <div key={m.id} className={`c-msj ${m.autor}`}>
+                <div className="c-pequeno suave">{`${m.autor === 'ciudadano' ? 'Ciudadano' : m.nombreAutor ?? 'Operador'} · ${hora(m.en)}`}</div>
+                {m.texto}
+              </div>
             ))}
-          </ul>
+          </div>
+          {opera && !final && (
+            <form className="c-form" onSubmit={(e) => { e.preventDefault(); if (texto.trim()) void hacer({ accion: 'mensaje', texto: texto.trim() }, () => setTexto('')); }}>
+              <input placeholder="Escribe al ciudadano…" value={texto} onChange={(e) => setTexto(e.target.value)} maxLength={1000} aria-label="Mensaje al ciudadano" />
+              <button className="c-boton-sec" disabled={ocupado || !texto.trim()}>Enviar</button>
+            </form>
+          )}
+        </div>
+      </section>
+
+      {/* ── Historial ── */}
+      <section id="sec-historial" className="c-seccion" aria-labelledby="t-historial">
+        <h3 id="t-historial" className="c-seccion-titulo">Historial</h3>
+        <div className="c-tarjeta">
+          <ul className="c-lista">{r.historial.map((h, i) => <li key={i}>{`${hora(h.en)} · ${ESTADO[h.estado]}${h.nota ? ` (${h.nota})` : ''}`}</li>)}</ul>
+          {r.correccionesCnie.length > 0 && (
+            <>
+              <h4>Correcciones del código CNIE (bitácora)</h4>
+              <ul className="c-lista c-pequeno" data-testid="cnie-correcciones">
+                {r.correccionesCnie.map((x) => (
+                  <li key={x.en + x.a}>{`${hora(x.en)} · ${x.de ?? 'sin código'} → ${x.a}${incidenteCnie(x.a) ? ` (${nombreLegible(incidenteCnie(x.a)!.nombre)})` : ''}${x.tipoA && x.tipoDe !== x.tipoA ? ` · tipo ${x.tipoDe ?? '—'} → ${x.tipoA} ${tipoCnie(x.tipoA)?.nombre ?? ''}` : ''} · ${x.actor.replace(/^operador:/, '')}${x.motivo ? ` · “${x.motivo}”` : ''}`}</li>
+                ))}
+              </ul>
+            </>
+          )}
+        </div>
+      </section>
+
+      {!opera && !final && <p className="c-nota">Este CAD despacha en su propio sistema. Aquí ves el reporte en tiempo real, pero las acciones se hacen en el CAD.</p>}
+
+      {/* ── Barra de acciones fija ── */}
+      {opera && (
+        <div className="c-barra-acciones-folio" data-testid="barra-acciones">
+          {panel && (
+            <div className="c-panel-accion" role="region" aria-label={`Acción: ${panel}`} data-testid={`panel-${panel}`}>
+              <div className="c-fila">
+                <h4>{{ asignar: r.unidad ? 'Reasignar unidad' : 'Asignar unidad', transferir: 'Transferir a otro CAD', cerrar: 'Cerrar el reporte', recatalogar: 'Recatalogar' }[panel]}</h4>
+                <button type="button" className="c-hoja-cerrar" aria-label="Cerrar panel" onClick={() => setPanel(null)}>×</button>
+              </div>
+              {panel === 'asignar' && (
+                <>
+                  {sugerida && sugerida.u.unidadId !== r.unidad?.unidadId && (
+                    <button className="c-boton c-ancho" disabled={ocupado} onClick={() => hacer({ accion: 'asignar_cercana' })}>
+                      {`Asignar la más cercana: ${sugerida.u.etiqueta} · ${distanciaTexto(sugerida.ruta!.metros)} · ~${Math.max(1, Math.ceil(sugerida.ruta!.segundos / 60))} min`}
+                    </button>
+                  )}
+                  {r.unidad && <p className="suave c-pequeno">La unidad se asignó sola por cercanía. Cámbiala solo si hace falta (por ejemplo, si la asignada no puede ir).</p>}
+                  <div className="c-form">
+                    <select value={unidadId} onChange={(e) => setUnidadId(e.target.value)} aria-label={r.unidad ? 'Reasignar a otra unidad' : 'Elegir otra unidad'}>
+                      <option value="">Elige una unidad…</option>
+                      {opciones.map(({ u, ruta }) => (
+                        <option key={u.unidadId} value={u.unidadId} disabled={!!u.ocupadaEn}>
+                          {`${u.etiqueta} · ${CORPORACION[u.corporacion] ?? u.corporacion}${ruta ? ` · ${distanciaTexto(ruta.metros)} · ~${Math.max(1, Math.ceil(ruta.segundos / 60))} min` : ' · sin GPS'}${u.ocupadaEn ? ` (ocupada en ${u.ocupadaEn})` : ''}`}
+                        </option>
+                      ))}
+                    </select>
+                    <button className="c-boton-sec" disabled={ocupado || !unidadId} onClick={() => hacer({ accion: 'asignar', unidadId }, () => setUnidadId(''))}>{r.unidad ? 'Reasignar' : 'Asignar'}</button>
+                  </div>
+                  <p className="suave c-pequeno">El tiempo de llegada se calcula por ruta desde el GPS de la unidad; no se escribe a mano.</p>
+                </>
+              )}
+              {panel === 'transferir' && (
+                <div className="c-form">
+                  <select value={destino} onChange={(e) => setDestino(e.target.value)} aria-label="CAD destino">
+                    <option value="">Transferir a…</option>
+                    {yo.cads.filter((c) => c.id !== r.cadId && c.conectado).map((c) => <option key={c.id} value={c.id}>{c.nombre}</option>)}
+                  </select>
+                  <input placeholder="Motivo (opcional)" value={motivo} onChange={(e) => setMotivo(e.target.value)} maxLength={500} aria-label="Motivo de la transferencia" />
+                  <button className="c-boton" disabled={ocupado || !destino} onClick={() => hacer({ accion: 'transferir', cadDestinoId: destino, ...(motivo && { motivo }) })}>Transferir</button>
+                </div>
+              )}
+              {panel === 'cerrar' && (
+                <div className="c-botones">
+                  {puede('cerrado') && <button className="c-boton" disabled={ocupado} onClick={() => hacer({ accion: 'estado', estado: 'cerrado', nota: 'Atendido por el operador' })}>Cerrar como atendido</button>}
+                  {puede('improcedente') && <button className="c-boton-sec c-peligro" disabled={ocupado} onClick={() => hacer({ accion: 'estado', estado: 'improcedente' })}>Improcedente</button>}
+                  {!puedeCerrar && <p className="suave c-pequeno">Se cierra como atendido cuando la unidad está en sitio.</p>}
+                </div>
+              )}
+              {panel === 'recatalogar' && (
+                <>
+                  <CorregirCnie r={r} ocupado={ocupado} hacer={hacer} />
+                  <RecatalogarMalUso r={r} ocupado={ocupado} hacer={hacer} />
+                </>
+              )}
+            </div>
+          )}
+          <div className="c-acciones-folio">
+            {siguiente && <button className="c-boton c-accion-principal" disabled={ocupado} onClick={() => void hacer(siguiente.accion)} data-testid="accion-principal">{siguiente.texto}</button>}
+            <div className="c-acciones-sec" role="group" aria-label="Más acciones">
+              {!final && <button className={`c-boton-sec ${panel === 'asignar' ? 'activa' : ''}`} aria-expanded={panel === 'asignar'} disabled={!puedeAsignar} title={puedeAsignar ? undefined : recibir ? 'Primero recibe el reporte' : 'La unidad ya salió'} onClick={() => alternar('asignar')}>Asignar</button>}
+              {!final && <button className={`c-boton-sec ${panel === 'transferir' ? 'activa' : ''}`} aria-expanded={panel === 'transferir'} disabled={!puede('transferido')} onClick={() => alternar('transferir')}>Transferir</button>}
+              {!final && <button className={`c-boton-sec ${panel === 'cerrar' ? 'activa' : ''}`} aria-expanded={panel === 'cerrar'} disabled={!puedeCerrar} title={puedeCerrar ? undefined : 'Se cierra cuando la unidad está en sitio'} onClick={() => alternar('cerrar')}>Cerrar</button>}
+              <button className={`c-boton-sec ${panel === 'recatalogar' ? 'activa' : ''}`} aria-expanded={panel === 'recatalogar'} onClick={() => alternar('recatalogar')}>Recatalogar</button>
+            </div>
+          </div>
         </div>
       )}
-
-      <div className="c-tarjeta">
-        <h3>Chat con el ciudadano</h3>
-        <div className="c-chat">
-          {!r.mensajes.length && <div className="suave">Sin mensajes.</div>}
-          {r.mensajes.map((m) => (
-            <div key={m.id} className={`c-msj ${m.autor}`}>
-              <div className="c-pequeno suave">{m.autor === 'ciudadano' ? 'Ciudadano' : m.nombreAutor ?? 'Operador'} · {hora(m.en)}</div>
-              {m.texto}
-            </div>
-          ))}
-        </div>
-        {r.operable && !final && (
-          <form className="c-form" onSubmit={(e) => { e.preventDefault(); if (texto.trim()) void hacer({ accion: 'mensaje', texto: texto.trim() }, () => setTexto('')); }}>
-            <input placeholder="Escribe al ciudadano…" value={texto} onChange={(e) => setTexto(e.target.value)} maxLength={1000} />
-            <button className="c-boton" disabled={ocupado || !texto.trim()}>Enviar</button>
-          </form>
-        )}
-      </div>
-
-      <div className="c-tarjeta">
-        <h3>Historial</h3>
-        <ul className="c-lista">{r.historial.map((h, i) => <li key={i}>{`${hora(h.en)} · ${ESTADO[h.estado]}${h.nota ? ` (${h.nota})` : ''}`}</li>)}</ul>
-      </div>
     </section>
   );
 }
@@ -646,86 +742,77 @@ const ORIGEN_CNIE: Record<string, string> = {
 };
 
 /**
- * Clasificación CNIE V 3.0 del folio: etiqueta completa, las dos prioridades
- * (CNIE y operativa) y la corrección del código, que queda en la bitácora.
+ * Clasificación CNIE V 3.0 del folio (solo lectura): etiqueta completa y las dos prioridades
+ * (CNIE y operativa). La corrección se hace con «Recatalogar» en la barra de acciones.
  */
-function ClasificacionCnie({ r, ocupado, hacer }: { r: Reporte; ocupado: boolean; hacer: (a: Accion, despues?: () => void) => Promise<void> }) {
-  const [busqueda, setBusqueda] = useState('');
-  const [elegido, setElegido] = useState<IncidenteCnie | null>(null);
-  const [motivo, setMotivo] = useState('');
-  const [abierto, setAbierto] = useState(!r.cnie?.incidente);
-  // Mal Uso (tipo 7) tiene su propia acción, con motivo obligatorio.
-  const resultados = useMemo(() => buscarCnie(busqueda, 8).filter((i) => !esMalUso(i.codigo)), [busqueda]);
+function ClasificacionCnie({ r, alCorregir }: { r: Reporte; alCorregir?: () => void }) {
   const c = r.cnie;
   const difiere = c?.prioridad && c.prioridad.toLowerCase() !== r.prioridad;
   // Un reporte anónimo que se reclasifica a un subtipo que no admite anónimo: no se puede devolver la llamada.
   const anonimoFuera = r.reportante?.identidad === 'anonimo' && c && !subtipoPermiteAnonimo(c.subtipo.codigo) && c.origen === 'operador';
-  const vistaPrevia = elegido ? etiquetaCnie({ tipo: elegido.tipo, subtipo: elegido.subtipo, incidente: elegido, prioridad: elegido.prioridad }) : '';
-
   return (
-    <div className="c-tarjeta c-cnie" data-testid="cnie">
+    <div className="c-cnie" data-testid="cnie">
       <div className="c-fila">
-        <h3>Clasificación CNIE</h3>
+        <h4>Clasificación CNIE</h4>
         <span className="suave c-pequeno">{`V ${c?.version ?? '3.0'}`}</span>
       </div>
       {c ? (
         <>
           <p className="c-cnie-etiqueta" data-testid="cnie-etiqueta">{r.cnieEtiqueta}</p>
-          <div className="c-etiquetas">
-            {c.prioridad && <span className={`c-chip ${c.prioridad === 'ALTA' ? 'c-chip-alerta' : ''}`} data-testid="prioridad-cnie">{`Prioridad CNIE (oficial): ${c.prioridad}`}</span>}
-            <span className="c-chip">{`Prioridad operativa (respuesta): ${r.prioridad}`}</span>
-            {c.secundario && <span className="c-chip" title={nombreLegible(c.secundario.nombre)}>{`Secundario ${c.secundario.codigo} · ${nombreLegible(c.secundario.nombre)}`}</span>}
+          <div className="c-linea c-pequeno">
+            {c.prioridad && <span className={c.prioridad === 'ALTA' ? 'c-texto-alerta' : ''} data-testid="prioridad-cnie">{`Prioridad CNIE (oficial): ${c.prioridad}`}</span>}
+            <span data-testid="prioridad-operativa">{`${c.prioridad ? '· ' : ''}Prioridad operativa (respuesta): ${r.prioridad}`}</span>
+            {c.secundario && <span title={nombreLegible(c.secundario.nombre)}>{`· Secundario ${c.secundario.codigo} · ${nombreLegible(c.secundario.nombre)}`}</span>}
           </div>
           {difiere && <p className="suave c-pequeno" data-testid="prioridades-nota">{'No es un error que difieran: la prioridad CNIE es la oficial del catálogo nacional para este tipo de incidente; la operativa es la que usa POL-IAQ para despachar según lo que contestó el ciudadano (armas, heridos, si sigue ocurriendo). Las dos se guardan.'}</p>}
-          <p className="suave c-pequeno">{`${ORIGEN_CNIE[c.origen]}${!c.incidente ? '. Falta el incidente: elígelo abajo.' : '.'}`}</p>
+          <p className="suave c-pequeno">{`${ORIGEN_CNIE[c.origen]}${!c.incidente ? '. Falta el incidente.' : '.'}`}</p>
         </>
       ) : (
         <p className="c-nota c-pequeno">Sin código CNIE. El ciudadano eligió “Otra emergencia”: asígnale el incidente que corresponda.</p>
       )}
       {anonimoFuera && <p className="c-nota c-pequeno">El reporte llegó como anónimo y este subtipo normalmente no lo admite. Contesta por el chat del folio.</p>}
+      {alCorregir && !c?.incidente && <button type="button" className="c-boton-sec" onClick={alCorregir}>Asignar código</button>}
+    </div>
+  );
+}
 
-      {r.operable && (
-        <details className="c-reasignar" open={abierto} onToggle={(e) => setAbierto((e.target as HTMLDetailsElement).open)}>
-          <summary>{c?.incidente ? 'Corregir código' : 'Asignar código'}</summary>
-          <label className="c-campo">Busca por nombre o código
-            <input type="search" value={busqueda} onChange={(e) => { setBusqueda(e.target.value); setElegido(null); }} placeholder="Ej. robo negocio, riña, 30202" data-testid="cnie-buscar" autoComplete="off" />
-          </label>
-          {busqueda.trim() && !elegido && (
-            resultados.length ? (
-              <ul className="c-cnie-resultados" role="listbox" aria-label="Incidentes del CNIE">
-                {resultados.map((i) => (
-                  <li key={i.codigo}>
-                    <button type="button" role="option" aria-selected={false} onClick={() => setElegido(i)}>
-                      <span className="c-linea"><strong>{i.codigo}</strong><span>{nombreLegible(i.nombre)}</span></span>
-                      <span className="suave c-pequeno">{`${i.tipo.nombre} / ${i.subtipo.nombreCorto} · ${i.prioridad}`}</span>
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            ) : <p className="suave c-pequeno">Sin resultados. Los códigos dados de baja en el CNIE V 3.0 no se pueden usar.</p>
-          )}
-          {elegido && (
-            <div className="c-cnie-elegido">
-              <p><strong>Nuevo:</strong> {vistaPrevia}</p>
-              <input placeholder="Motivo de la corrección (queda en la bitácora)" value={motivo} onChange={(e) => setMotivo(e.target.value)} maxLength={500} aria-label="Motivo de la corrección" />
-              <div className="c-botones">
-                <button className="c-boton" disabled={ocupado || elegido.codigo === c?.incidente?.codigo} onClick={() => hacer({ accion: 'reclasificar', codigoCnie: elegido.codigo, ...(motivo.trim() && { motivo: motivo.trim() }) }, () => { setElegido(null); setBusqueda(''); setMotivo(''); setAbierto(false); })}>Guardar código</button>
-                <button className="c-boton-sec" onClick={() => setElegido(null)}>Cambiar</button>
-              </div>
-            </div>
-          )}
-        </details>
-      )}
-
-      {r.correccionesCnie.length > 0 && (
-        <>
-          <h4>Correcciones (bitácora)</h4>
-          <ul className="c-lista c-pequeno" data-testid="cnie-correcciones">
-            {r.correccionesCnie.map((x) => (
-              <li key={x.en + x.a}>{hora(x.en)} · {x.de ?? 'sin código'} → <strong>{x.a}</strong> {incidenteCnie(x.a) ? `(${nombreLegible(incidenteCnie(x.a)!.nombre)})` : ''}{x.tipoA && x.tipoDe !== x.tipoA ? ` · tipo ${x.tipoDe ?? '—'} → ${x.tipoA} ${tipoCnie(x.tipoA)?.nombre ?? ''}` : ''} · {x.actor.replace(/^operador:/, '')}{x.motivo ? ` · “${x.motivo}”` : ''}</li>
+/** Corrección del código CNIE (queda en la bitácora). Va en el panel «Recatalogar». */
+function CorregirCnie({ r, ocupado, hacer }: { r: Reporte; ocupado: boolean; hacer: (a: Accion, despues?: () => void) => Promise<void> }) {
+  const [busqueda, setBusqueda] = useState('');
+  const [elegido, setElegido] = useState<IncidenteCnie | null>(null);
+  const [motivo, setMotivo] = useState('');
+  // Mal Uso (tipo 7) tiene su propia acción, con motivo obligatorio.
+  const resultados = useMemo(() => buscarCnie(busqueda, 8).filter((i) => !esMalUso(i.codigo)), [busqueda]);
+  const c = r.cnie;
+  const vistaPrevia = elegido ? etiquetaCnie({ tipo: elegido.tipo, subtipo: elegido.subtipo, incidente: elegido, prioridad: elegido.prioridad }) : '';
+  return (
+    <div className="c-corregir-cnie">
+      <label className="c-campo">{c?.incidente ? 'Corregir el código CNIE: busca por nombre o código' : 'Asignar el código CNIE: busca por nombre o código'}
+        <input type="search" value={busqueda} onChange={(e) => { setBusqueda(e.target.value); setElegido(null); }} placeholder="Ej. robo negocio, riña, 30202" data-testid="cnie-buscar" autoComplete="off" />
+      </label>
+      {busqueda.trim() && !elegido && (
+        resultados.length ? (
+          <ul className="c-cnie-resultados" role="listbox" aria-label="Incidentes del CNIE">
+            {resultados.map((i) => (
+              <li key={i.codigo}>
+                <button type="button" role="option" aria-selected={false} onClick={() => setElegido(i)}>
+                  <span className="c-linea"><strong>{i.codigo}</strong><span>{nombreLegible(i.nombre)}</span></span>
+                  <span className="suave c-pequeno">{`${i.tipo.nombre} / ${i.subtipo.nombreCorto} · ${i.prioridad}`}</span>
+                </button>
+              </li>
             ))}
           </ul>
-        </>
+        ) : <p className="suave c-pequeno">Sin resultados. Los códigos dados de baja en el CNIE V 3.0 no se pueden usar.</p>
+      )}
+      {elegido && (
+        <div className="c-cnie-elegido">
+          <p><strong>Nuevo:</strong> {vistaPrevia}</p>
+          <input placeholder="Motivo de la corrección (queda en la bitácora)" value={motivo} onChange={(e) => setMotivo(e.target.value)} maxLength={500} aria-label="Motivo de la corrección" />
+          <div className="c-botones">
+            <button className="c-boton" disabled={ocupado || elegido.codigo === c?.incidente?.codigo} onClick={() => hacer({ accion: 'reclasificar', codigoCnie: elegido.codigo, ...(motivo.trim() && { motivo: motivo.trim() }) }, () => { setElegido(null); setBusqueda(''); setMotivo(''); })}>Guardar código</button>
+            <button className="c-boton-sec" onClick={() => setElegido(null)}>Cambiar</button>
+          </div>
+        </div>
       )}
     </div>
   );
@@ -752,32 +839,28 @@ function TablaCnie({ titulo, grupos }: { titulo: string; grupos: GrupoCnie[] }) 
   );
 }
 
+/** Tabla de tiempos de respuesta del folio (va dentro de la sección «Tiempos» del detalle). */
 function Tiempos({ t }: { t: Reporte['tiempos'] }) {
   return (
-    <div className="c-tarjeta">
-      <div className="c-fila">
-        <h3>Tiempos de respuesta</h3>
-      </div>
-      <table className="c-tiempos">
-        <thead><tr><th scope="col">Etapa</th><th scope="col">Tiempo</th><th scope="col">Meta</th><th scope="col">Estado</th></tr></thead>
-        <tbody>
-          {t.etapas.map((e) => (
-            <tr key={e.id} className={`t-${e.estado}`}>
-              <th scope="row">{e.nombre}</th>
-              <td>{e.segundos == null ? '—' : duracionTexto(e.segundos)}</td>
-              <td>{duracionTexto(e.metaSegundos)}</td>
-              <td><span className={`c-chip t-chip-${e.estado}`}>{e.simultanea ? 'Mismo paso que la anterior' : ESTADO_ETAPA[e.estado]}</span></td>
-            </tr>
-          ))}
-          <tr className={`t-${t.llegada.estado} c-total`}>
-            <th scope="row">Llegada total</th>
-            <td>{t.llegada.segundos == null ? '—' : duracionTexto(t.llegada.segundos)}</td>
-            <td>{duracionTexto(t.llegada.metaSegundos)}</td>
-            <td><span className={`c-chip t-chip-${t.llegada.estado}`}>{ESTADO_ETAPA[t.llegada.estado]}</span></td>
+    <table className="c-tiempos" aria-label="Tiempos de respuesta">
+      <thead><tr><th scope="col">Etapa</th><th scope="col">Tiempo</th><th scope="col">Meta</th><th scope="col">Estado</th></tr></thead>
+      <tbody>
+        {t.etapas.map((e) => (
+          <tr key={e.id} className={`t-${e.estado}`}>
+            <th scope="row">{e.nombre}</th>
+            <td>{e.segundos == null ? '—' : duracionTexto(e.segundos)}</td>
+            <td>{duracionTexto(e.metaSegundos)}</td>
+            <td><span className={`c-chip t-chip-${e.estado}`}>{e.simultanea ? 'Mismo paso que la anterior' : ESTADO_ETAPA[e.estado]}</span></td>
           </tr>
-        </tbody>
-      </table>
-    </div>
+        ))}
+        <tr className={`t-${t.llegada.estado} c-total`}>
+          <th scope="row">Llegada total</th>
+          <td>{t.llegada.segundos == null ? '—' : duracionTexto(t.llegada.segundos)}</td>
+          <td>{duracionTexto(t.llegada.metaSegundos)}</td>
+          <td><span className={`c-chip t-chip-${t.llegada.estado}`}>{ESTADO_ETAPA[t.llegada.estado]}</span></td>
+        </tr>
+      </tbody>
+    </table>
   );
 }
 
